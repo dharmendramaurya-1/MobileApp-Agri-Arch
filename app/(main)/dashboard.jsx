@@ -29,6 +29,7 @@ import { parseDeviceStatus } from "../../src/utils/deviceStatusParser";
 import {
   Co2Icon,
   EcIcon,
+  GrowLightIcon,
   HumidityIcon,
   InletValveIcon,
   LightIcon,
@@ -75,6 +76,7 @@ const getSensorIcon = (sensorKey) => {
     'water-level': WaterLevelIcon,
     'water-flow': WaterFlowIcon,
     'light-level': LightIcon,
+    'ppfd': GrowLightIcon,
     'ec-value': EcIcon,
   };
   return iconMap[sensorKey] || TemperatureIcon;
@@ -91,6 +93,7 @@ const getSensorColor = (sensorKey) => {
     'water-level': '#2E7D32',
     'water-flow': '#00695C',
     'light-level': '#FFC107',
+    'ppfd': '#FF9800',
     'ec-value': '#00BCD4',
   };
   return colorMap[sensorKey] || '#4CAF50';
@@ -169,6 +172,13 @@ const getSensorStatusFromFlags = (sensorKey, deviceStatus) => {
     return { level: 'normal', label: 'Normal', color: '#4CAF50' };
   }
 
+  // ── PPFD ──
+  if (sensorKey === 'ppfd' || sensorKey === 'ppfdValue') {
+    if (flags.luxHigh) return { level: 'high', label: 'High', color: '#F44336' };
+    if (flags.luxLow) return { level: 'low', label: 'Low', color: '#2196F3' };
+    return { level: 'normal', label: 'Normal', color: '#4CAF50' };
+  }
+
   return { level: 'normal', label: 'Normal', color: '#4CAF50' };
 };
 
@@ -208,7 +218,18 @@ function SensorTile({
   deviceStatusFlags,
   isLastColumn,
 }) {
-  const liveValue = sensorData?.[sensor.dataKey];
+  let liveValue = sensorData?.[sensor.dataKey];
+  // Calculate PPFD from lightLevel (lux) if ppfd is not directly present: PPFD = lux / 60
+  if ((liveValue === null || liveValue === undefined) && sensor.dataKey === 'ppfd') {
+    if (sensorData?.lightLevel !== null && sensorData?.lightLevel !== undefined) {
+      const rawLux = Number(sensorData.lightLevel);
+      if (!isNaN(rawLux)) {
+        const calculated = rawLux / 60;
+        liveValue = calculated >= 10 ? Math.round(calculated) : Number(calculated.toFixed(1));
+      }
+    }
+  }
+
   const hasValue = liveValue !== null && liveValue !== undefined;
   const active = isDeviceOnline && hasValue;
 
@@ -769,7 +790,12 @@ export default function Dashboard() {
                 active={actuatorStatus?.water_pump === true}
                 accentColor="#2E7D32"
                 theme={theme}
-                onPress={() => router.push("/(main)/system-control")}
+                onPress={() =>
+                  router.push({
+                    pathname: "/(main)/pump-history",
+                    params: { actuator: "water_pump" },
+                  })
+                }
               />
               <ActuatorSummaryCard
                 icon={WaterPumpIcon}
@@ -778,7 +804,12 @@ export default function Dashboard() {
                 active={actuatorStatus?.nutrient_pump === true}
                 accentColor="#43A047"
                 theme={theme}
-                onPress={() => router.push("/(main)/system-control")}
+                onPress={() =>
+                  router.push({
+                    pathname: "/(main)/pump-history",
+                    params: { actuator: "nutrient_pump" },
+                  })
+                }
               />
               <ActuatorSummaryCard
                 icon={InletValveIcon}
@@ -787,7 +818,12 @@ export default function Dashboard() {
                 active={actuatorStatus?.water_ILvalve === true}
                 accentColor="#0288D1"
                 theme={theme}
-                onPress={() => router.push("/(main)/system-control")}
+                onPress={() =>
+                  router.push({
+                    pathname: "/(main)/pump-history",
+                    params: { actuator: "water_ILvalve" },
+                  })
+                }
               />
               <ActuatorSummaryCard
                 icon={OutletValveIcon}
@@ -796,7 +832,12 @@ export default function Dashboard() {
                 active={actuatorStatus?.water_OLvalve === true}
                 accentColor="#1976D2"
                 theme={theme}
-                onPress={() => router.push("/(main)/system-control")}
+                onPress={() =>
+                  router.push({
+                    pathname: "/(main)/pump-history",
+                    params: { actuator: "water_OLvalve" },
+                  })
+                }
               />
             </View>
           </View>

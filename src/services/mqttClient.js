@@ -140,6 +140,15 @@ export const onMqttConnectionChange = (callback) => {
   connectionCallbacks.push(callback);
   console.log(`📡 Registered connection callback ${id}`);
 
+  // Immediately inform new subscriber if client is already connected
+  if (client && client.connected) {
+    try {
+      callback(true);
+    } catch (e) {
+      console.error("Callback error:", e);
+    }
+  }
+
   return () => {
     const index = connectionCallbacks.indexOf(callback);
     if (index > -1) {

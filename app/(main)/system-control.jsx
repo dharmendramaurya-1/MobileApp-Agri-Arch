@@ -264,7 +264,11 @@ function DimmingCard({
       </View>
 
       {/* ── Light Switch Row (State updates strictly when device response arrives, exactly like water pump) ── */}
-      <View style={[styles.ledRow, { borderTopColor: borderC }]}>
+      <TouchableOpacity
+        style={[styles.ledRow, { borderTopColor: borderC }]}
+        activeOpacity={0.7}
+        onPress={handleSwitchToggle}
+      >
         {/* Icon */}
         <View
           style={[
@@ -298,7 +302,7 @@ function DimmingCard({
           disabled={locked}
           style={styles.ledSwitch}
         />
-      </View>
+      </TouchableOpacity>
     </View>
   );
 }
@@ -329,7 +333,12 @@ function ActuatorCard({ device, isOn, locked, isToggling, toggleTime, onToggle, 
       borderWidth: isOn ? 1.5 : 1,
       transform: [{ scale: pulseAnim }],
     }]}>
-      <View style={styles.cardMain}>
+      <TouchableOpacity
+        style={styles.cardMain}
+        activeOpacity={0.75}
+        onPress={() => onToggle(device, !isOn)}
+        disabled={isToggling}
+      >
         <View style={[styles.iconCircle, { backgroundColor: `${statusColor}12` }]}>
           {SvgIcon ? (
             <SvgIcon
@@ -357,7 +366,7 @@ function ActuatorCard({ device, isOn, locked, isToggling, toggleTime, onToggle, 
             )}
           </View>
         </View>
-        <View style={styles.cardRight}>
+        <View style={styles.cardRight} pointerEvents="box-none">
           <Switch
             value={isOn}
             onValueChange={(nextValue) => onToggle(device, nextValue)}
@@ -367,7 +376,7 @@ function ActuatorCard({ device, isOn, locked, isToggling, toggleTime, onToggle, 
             style={styles.largeSwitch}
           />
         </View>
-      </View>
+      </TouchableOpacity>
     </Animated.View>
   );
 }
@@ -401,7 +410,7 @@ export default function SystemControl() {
   const sensorData = getSelectedDeviceSensorData();
   const cropSettings = getSelectedDeviceCropSettings();
   const selectedDeviceName = getSelectedDeviceName();
-  const { isManualMode, toggleMode } = useSystemMode();
+  const { isManualMode, toggleMode, switchToManual, switchToAuto } = useSystemMode();
   const { cleanTankActive, currentLevel } = useTankSafety();
   const { recordActuatorAlert } = useAlerts();
 
@@ -513,10 +522,10 @@ export default function SystemControl() {
     if (!isManualMode) {
       Alert.alert(
         "🤖 AUTO Mode Active",
-        "Cannot control light while system is in AUTO mode.\n\nSwitch to MANUAL mode?",
+        "Cannot control light while system is in AUTO mode.\n\nSwitch to MANUAL mode now?",
         [
           { text: "No", style: "cancel" },
-          { text: "Yes, Go to Settings", onPress: () => router.push("/(main)/settings") },
+          { text: "Switch to Manual", onPress: () => switchToManual() },
         ]
       );
       return false;
@@ -553,7 +562,7 @@ export default function SystemControl() {
       publishTimerRef.current = setTimeout(send, 350);
     }
     return true;
-  }, [deviceLocked, selectedExternalKey, devices, publishActuatorStatus, isManualMode, recordActuatorAlert]);
+  }, [deviceLocked, selectedExternalKey, devices, publishActuatorStatus, isManualMode, recordActuatorAlert, switchToManual]);
 
   // ── ✅ STABLE MODE PILL (SHOW NOTHING DURING LOADING) ──
   const getModePillStyle = useCallback(() => {
@@ -614,7 +623,13 @@ export default function SystemControl() {
             {modePill && (
               <TouchableOpacity
                 style={[styles.modePill, { backgroundColor: modePill.bg }]}
-                onPress={() => router.push("/(main)/settings")}
+                onPress={() => {
+                  if (isDeviceOnline && (modeLabel === "AUTO" || modeLabel === "MANUAL")) {
+                    toggleMode();
+                  } else {
+                    router.push("/(main)/settings");
+                  }
+                }}
                 activeOpacity={0.7}
               >
                 <Ionicons name={modePill.icon} size={12} color="#FFF" />
@@ -695,10 +710,10 @@ export default function SystemControl() {
                   if (!isManualMode) {
                     Alert.alert(
                       "🤖 AUTO Mode Active",
-                      `Cannot control "${d.displayName}" while system is in AUTO mode.\n\nSwitch to MANUAL mode to control devices?`,
+                      `Cannot control "${d.displayName}" while system is in AUTO mode.\n\nSwitch to MANUAL mode now?`,
                       [
                         { text: "No", style: "cancel" },
-                        { text: "Yes, Go to Settings", onPress: () => router.push("/(main)/settings") },
+                        { text: "Switch to Manual", onPress: () => switchToManual() },
                       ]
                     );
                     return;

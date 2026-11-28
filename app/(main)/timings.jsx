@@ -10,12 +10,16 @@ import {
   ActivityIndicator,
   Dimensions,
   Platform,
+  Alert,
+  TextInput,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../../src/context/ThemContext';
 import { useMqtt, DEFAULT_TIMINGS } from '../../src/context/MqttContext';
 import { useScroll, useScrollReset } from '../../src/context/ScrollContext';
+import { useSystemMode } from '../../src/context/SystemModeContext';
 
 const { width } = Dimensions.get('window');
 
@@ -453,6 +457,228 @@ function CenteredTimePickerModal({ visible, value, field, onClose, onSelect, the
   );
 }
 
+// ── Custom Calibration Modal ──
+function CalibrationModal({ visible, pump, onClose, onSave, theme }) {
+  if (!visible || !pump) return null;
+
+  const [rateText, setRateText] = useState(String(pump.currentRate || 1.2));
+  const [testSec, setTestSec] = useState('10');
+  const [measuredMl, setMeasuredMl] = useState('');
+
+  useEffect(() => {
+    setRateText(String(pump.currentRate || 1.2));
+    setMeasuredMl('');
+    setTestSec('10');
+  }, [pump]);
+
+  const currentNumRate = parseFloat(rateText) || 0;
+  const presets = [0.5, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0];
+
+  const handleApplyMeasured = () => {
+    const ml = parseFloat(measuredMl);
+    const sec = parseFloat(testSec);
+    if (!isNaN(ml) && !isNaN(sec) && sec > 0 && ml > 0) {
+      const calcRate = Number((ml / sec).toFixed(2));
+      setRateText(String(calcRate));
+    }
+  };
+
+  const color = pump.color || '#00897B';
+  const cardBg = theme.colors.surface || '#FFFFFF';
+  const borderC = theme.colors.border || '#E0E0E0';
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.modalBackdrop}>
+        <View style={[styles.centeredModalCard, { backgroundColor: cardBg, borderColor: borderC, maxWidth: 360 }]}>
+          {/* Header */}
+          <View style={styles.modalHeader}>
+            <View style={styles.modalHeaderLeft}>
+              <View style={[styles.modalIconCircle, { backgroundColor: `${color}18` }]}>
+                <Ionicons name="speedometer-outline" size={20} color={color} />
+              </View>
+              <View style={{ flex: 1, paddingRight: 6 }}>
+                <Text style={[styles.modalTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                  {pump.name} Calibration
+                </Text>
+                <Text style={[styles.modalSubtitle, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                  Dosing pump flow rate in ml/sec
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity onPress={onClose} style={styles.closeIconBtn}>
+              <Ionicons name="close" size={20} color={theme.colors.textSecondary || '#757575'} />
+            </TouchableOpacity>
+          </View>
+
+          {/* Current Rate Big Display with Steppers */}
+          <LinearGradient
+            colors={theme.dark ? ['#004D4025', '#004D4010'] : ['#E0F2F1', '#E8F5E9']}
+            style={[styles.digitalDisplayCard, { borderColor: `${color}35`, paddingVertical: 12 }]}
+          >
+            <Text style={[styles.digitalSubText, { color: theme.colors.textSecondary, marginBottom: 4 }]}>
+              CALIBRATED FLOW RATE
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+              <TouchableOpacity
+                style={[styles.stepperBtn, { backgroundColor: `${color}14`, borderColor: `${color}30` }]}
+                onPress={() => setRateText(String(Math.max(0.1, Number((currentNumRate - 0.1).toFixed(2)))))}
+                activeOpacity={0.6}
+              >
+                <Ionicons name="remove" size={18} color={color} />
+              </TouchableOpacity>
+
+              <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
+                <TextInput
+                  style={[
+                    styles.digitalTimeText,
+                    {
+                      color,
+                      fontSize: 32,
+                      minWidth: 80,
+                      textAlign: 'center',
+                      padding: 0,
+                    },
+                  ]}
+                  value={rateText}
+                  onChangeText={setRateText}
+                  keyboardType="numeric"
+                  selectTextOnFocus
+                />
+                <Text style={{ fontSize: 14, fontWeight: '700', color: theme.colors.textSecondary }}>
+                  ml/sec
+                </Text>
+              </View>
+
+              <TouchableOpacity
+                style={[styles.stepperBtn, { backgroundColor: `${color}14`, borderColor: `${color}30` }]}
+                onPress={() => setRateText(String(Math.min(25.0, Number((currentNumRate + 0.1).toFixed(2)))))}
+                activeOpacity={0.6}
+              >
+                <Ionicons name="add" size={18} color={color} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={[styles.digitalSubText, { color: theme.colors.textSecondary, marginTop: 6 }]}>
+              Equivalent: {((currentNumRate) * 60).toFixed(0)} ml/min • {(currentNumRate).toFixed(1)} ml/sec
+            </Text>
+          </LinearGradient>
+
+          {/* Quick Presets */}
+          <Text style={[styles.presetSectionLabel, { color: theme.colors.textSecondary }]}>
+            Standard Flow Presets
+          </Text>
+          <View style={[styles.presetsRow, { marginBottom: 12 }]}>
+            {presets.map((p) => {
+              const isSelected = Math.abs(currentNumRate - p) < 0.01;
+              return (
+                <TouchableOpacity
+                  key={p}
+                  style={[
+                    styles.presetChip,
+                    isSelected && { backgroundColor: color, borderColor: color },
+                    { borderColor: borderC },
+                  ]}
+                  onPress={() => setRateText(String(p))}
+                  activeOpacity={0.7}
+                >
+                  <Text
+                    style={[
+                      styles.presetChipText,
+                      isSelected ? { color: '#FFFFFF', fontWeight: '800' } : { color: theme.colors.text },
+                    ]}
+                  >
+                    {p} ml/s
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {/* Measuring Helper Card */}
+          <View
+            style={[
+              styles.calTestHelperCard,
+              {
+                backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : '#F9FBE7',
+                borderColor: borderC,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+              <Ionicons name="beaker-outline" size={14} color={color} />
+              <Text style={[styles.calTestTitle, { color: theme.colors.text }]}>
+                Calibrate from Test Run
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.calTestInputLabel, { color: theme.colors.textSecondary }]}>
+                  Test Sec
+                </Text>
+                <TextInput
+                  style={[styles.calTestInput, { borderColor: borderC, color: theme.colors.text }]}
+                  value={testSec}
+                  onChangeText={setTestSec}
+                  keyboardType="numeric"
+                  placeholder="10"
+                  placeholderTextColor={theme.colors.textSecondary}
+                />
+              </View>
+              <View style={{ flex: 1.2 }}>
+                <Text style={[styles.calTestInputLabel, { color: theme.colors.textSecondary }]}>
+                  Measured (ml)
+                </Text>
+                <TextInput
+                  style={[styles.calTestInput, { borderColor: borderC, color: theme.colors.text }]}
+                  value={measuredMl}
+                  onChangeText={setMeasuredMl}
+                  keyboardType="numeric"
+                  placeholder="e.g. 12"
+                  placeholderTextColor={theme.colors.textSecondary}
+                />
+              </View>
+              <TouchableOpacity
+                style={[
+                  styles.calTestApplyBtn,
+                  { backgroundColor: color, opacity: measuredMl ? 1 : 0.5 },
+                ]}
+                onPress={handleApplyMeasured}
+                disabled={!measuredMl}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.calTestApplyText}>Calculate</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* Action Buttons */}
+          <View style={[styles.modalActionsRow, { marginTop: 14 }]}>
+            <TouchableOpacity style={[styles.modalCancelBtn, { borderColor: borderC }]} onPress={onClose} activeOpacity={0.7}>
+              <Text style={[styles.modalCancelText, { color: theme.colors.textSecondary }]}>Cancel</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.modalApplyBtn, { backgroundColor: color }]}
+              onPress={() => {
+                const finalRate = parseFloat(rateText);
+                if (!isNaN(finalRate) && finalRate > 0) {
+                  onSave(pump.key, finalRate);
+                }
+                onClose();
+              }}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="checkmark" size={18} color="#FFFFFF" />
+              <Text style={styles.modalApplyText}>Save Rate</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 // ── Timing Categories Configuration ──
 const TIMING_GROUPS = [
   {
@@ -468,18 +694,6 @@ const TIMING_GROUPS = [
     ],
   },
   {
-    id: 'nutrient',
-    title: 'Nutrient Feeding',
-    filterLabel: 'Nutrient',
-    shortDesc: 'Nutrient dosing pump cycle',
-    icon: 'leaf',
-    color: '#2E7D32',
-    items: [
-      { key: 'NP_OT', label: 'Nutrient Pump ON Time', shortLabel: 'NP_OT', def: 10, unit: 's', desc: 'Active nutrient dosing burst' },
-      { key: 'NP_DI', label: 'Nutrient Pump Interval', shortLabel: 'NP_DI', def: 3600, unit: 's', desc: 'Interval between feedings' },
-    ],
-  },
-  {
     id: 'light',
     title: 'Grow Light Photoperiod',
     filterLabel: 'Light',
@@ -492,29 +706,55 @@ const TIMING_GROUPS = [
     ],
   },
   {
-    id: 'ec',
-    title: 'EC Fertigation (A & B)',
-    filterLabel: 'EC Dosing',
-    shortDesc: 'Precision A & B concentrate dosing',
+    id: 'ec_a',
+    title: 'EC-A Pump',
+    filterLabel: 'EC-A',
+    shortDesc: 'Part-A concentrate precision dosing',
     icon: 'flask',
     color: '#00897B',
+    calibrationKey: 'eca',
+    pumpName: 'EC-A Pump',
     items: [
-      { key: 'ECAP_OT', label: 'EC-A Pump ON Time', shortLabel: 'ECAP_OT', def: 10, unit: 's', desc: 'Part-A concentrate micro burst' },
       { key: 'ECA_DI', label: 'EC-A Dosing Interval', shortLabel: 'ECA_DI', def: 3600, unit: 's', desc: 'Interval between Part-A doses' },
-      { key: 'ECBP_OT', label: 'EC-B Pump ON Time', shortLabel: 'ECBP_OT', def: 10, unit: 's', desc: 'Part-B concentrate micro burst' },
+    ],
+  },
+  {
+    id: 'ec_b',
+    title: 'EC-B Pump',
+    filterLabel: 'EC-B',
+    shortDesc: 'Part-B concentrate precision dosing',
+    icon: 'flask-outline',
+    color: '#00ACC1',
+    calibrationKey: 'ecb',
+    pumpName: 'EC-B Pump',
+    items: [
       { key: 'ECB_DI', label: 'EC-B Dosing Interval', shortLabel: 'ECB_DI', def: 3600, unit: 's', desc: 'Interval between Part-B doses' },
     ],
   },
   {
-    id: 'ph',
-    title: 'pH Balancing',
-    filterLabel: 'pH Balance',
-    shortDesc: 'pH Up & Down correction pulses',
-    icon: 'speedometer',
+    id: 'ph_up',
+    title: 'pH Up Pump',
+    filterLabel: 'pH Up',
+    shortDesc: 'Alkaline corrective dosing pump',
+    icon: 'arrow-up-circle',
     color: '#8E24AA',
+    calibrationKey: 'ph_up',
+    pumpName: 'pH Up Pump',
     items: [
-      { key: 'pHPU_ONT', label: 'pH Up Pump ON Time', shortLabel: 'pHPU_ONT', def: 5, unit: 's', desc: 'pH Up micro-dose burst' },
-      { key: 'pHPD_ONT', label: 'pH Down Pump ON Time', shortLabel: 'pHPD_ONT', def: 5, unit: 's', desc: 'pH Down micro-dose burst' },
+      { key: 'pHPU_DI', label: 'pH Up Dosing Interval', shortLabel: 'pHPU_DI', def: 3600, unit: 's', desc: 'Interval between pH Up doses' },
+    ],
+  },
+  {
+    id: 'ph_down',
+    title: 'pH Down Pump',
+    filterLabel: 'pH Down',
+    shortDesc: 'Acidic corrective dosing pump',
+    icon: 'arrow-down-circle',
+    color: '#D81B60',
+    calibrationKey: 'ph_down',
+    pumpName: 'pH Down Pump',
+    items: [
+      { key: 'pHPD_DI', label: 'pH Down Dosing Interval', shortLabel: 'pHPD_DI', def: 3600, unit: 's', desc: 'Interval between pH Down doses' },
     ],
   },
 ];
@@ -530,15 +770,23 @@ export default function TimingsScreen() {
     externalKey,
     getSelectedDeviceName,
     getSelectedDeviceTimings,
+    getSelectedDeviceSensorData,
     publishTimings,
     isConnected,
     deviceOnlineStatus,
     deviceInitialLoadComplete,
   } = useMqtt();
 
+  const { isAutoMode, switchToManual } = useSystemMode();
+
   const deviceKey = selectedExternalKey || externalKey;
   const selectedDeviceName = getSelectedDeviceName();
   const currentDeviceTimings = getSelectedDeviceTimings();
+  const sensorData = useMemo(() => {
+    return getSelectedDeviceSensorData ? getSelectedDeviceSensorData() : null;
+  }, [getSelectedDeviceSensorData]);
+  const deviceStatusFlags = sensorData?.deviceStatusFlags;
+  const isAuto = Boolean(isAutoMode || deviceStatusFlags?.mode);
 
   const isDeviceOnline = useMemo(() => {
     if (!deviceKey) return false;
@@ -551,6 +799,26 @@ export default function TimingsScreen() {
   }, [deviceKey, deviceInitialLoadComplete]);
 
   const canPublish = isConnected && isDeviceOnline;
+
+  const promptAutoMode = useCallback(() => {
+    Alert.alert(
+      '🤖 AUTO Mode Active',
+      'Timings and duty cycles cannot be modified while system is in AUTO mode.\n\nSwitch to MANUAL mode now?',
+      [
+        { text: 'No', style: 'cancel' },
+        {
+          text: 'Switch to Manual',
+          onPress: async () => {
+            try {
+              await switchToManual();
+            } catch (e) {
+              console.error('Failed to switch to manual mode:', e);
+            }
+          },
+        },
+      ]
+    );
+  }, [switchToManual]);
 
   const [timings, setTimings] = useState(() => ({
     ...DEFAULT_TIMINGS,
@@ -572,6 +840,51 @@ export default function TimingsScreen() {
 
   // Custom reset confirm modal state
   const [confirmResetVisible, setConfirmResetVisible] = useState(false);
+
+  // Flow calibration rates (ml/sec) for dosing pumps
+  const [calibrations, setCalibrations] = useState({
+    eca: 1.2,
+    ecb: 1.2,
+    ph_up: 1.2,
+    ph_down: 1.2,
+  });
+  const [activeCalibrationPump, setActiveCalibrationPump] = useState(null);
+
+  useEffect(() => {
+    const loadCalibrations = async () => {
+      try {
+        const storageKey = `@agriarch_pump_calibrations_${deviceKey || 'default'}`;
+        const saved = await AsyncStorage.getItem(storageKey);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          setCalibrations({
+            eca: typeof parsed.eca === 'number' ? parsed.eca : (Number(parsed.eca) || 1.2),
+            ecb: typeof parsed.ecb === 'number' ? parsed.ecb : (Number(parsed.ecb) || 1.2),
+            ph_up: typeof parsed.ph_up === 'number' ? parsed.ph_up : (Number(parsed.ph_up) || 1.2),
+            ph_down: typeof parsed.ph_down === 'number' ? parsed.ph_down : (Number(parsed.ph_down) || 1.2),
+          });
+        }
+      } catch (e) {
+        console.warn('Failed to load pump calibrations:', e);
+      }
+    };
+    loadCalibrations();
+  }, [deviceKey]);
+
+  const updateCalibration = useCallback(
+    async (pumpKey, newRate) => {
+      const safeRate = Math.max(0.1, Math.min(25.0, Number(Number(newRate).toFixed(2))));
+      setCalibrations((prev) => {
+        const updated = { ...prev, [pumpKey]: safeRate };
+        const storageKey = `@agriarch_pump_calibrations_${deviceKey || 'default'}`;
+        AsyncStorage.setItem(storageKey, JSON.stringify(updated)).catch((err) =>
+          console.warn('Failed to save pump calibration:', err)
+        );
+        return updated;
+      });
+    },
+    [deviceKey]
+  );
 
   useEffect(() => {
     if (currentDeviceTimings && Object.keys(currentDeviceTimings).length > 0) {
@@ -598,6 +911,10 @@ export default function TimingsScreen() {
 
   // Quick inline stepper directly on the card
   const handleQuickStep = (key, delta) => {
+    if (isAuto) {
+      promptAutoMode();
+      return;
+    }
     setTimings((prev) => {
       const isLight = key === 'LPP_OT' || key === 'LLP_DI' || key === 'LPP_DI';
       const defaultVal = DEFAULT_TIMINGS[key] ?? (isLight ? 43200 : 10);
@@ -616,6 +933,11 @@ export default function TimingsScreen() {
         title: 'No Device Selected',
         message: 'Please select a device before publishing timings.',
       });
+      return;
+    }
+
+    if (isAuto) {
+      promptAutoMode();
       return;
     }
 
@@ -694,11 +1016,21 @@ export default function TimingsScreen() {
                 <View
                   style={[
                     styles.heroStatusDot,
-                    { backgroundColor: canPublish ? '#69F0AE' : '#FF5252' },
+                    {
+                      backgroundColor: !isDeviceOnline
+                        ? '#FF5252'
+                        : isAuto
+                        ? '#FFA726'
+                        : '#69F0AE',
+                    },
                   ]}
                 />
                 <Text style={styles.heroStatusText}>
-                  {canPublish ? 'CONNECTED • FIRMWARE ACTIVE' : 'OFFLINE • EDITING LOCALLY'}
+                  {!isDeviceOnline
+                    ? 'OFFLINE • EDITING LOCALLY'
+                    : isAuto
+                    ? 'AUTO MODE • SCHEDULE MANAGED BY DEVICE'
+                    : 'CONNECTED • FIRMWARE ACTIVE'}
                 </Text>
               </View>
 
@@ -710,7 +1042,13 @@ export default function TimingsScreen() {
 
             <TouchableOpacity
               style={styles.heroResetBtn}
-              onPress={() => setConfirmResetVisible(true)}
+              onPress={() => {
+                if (isAuto) {
+                  promptAutoMode();
+                  return;
+                }
+                setConfirmResetVisible(true);
+              }}
               activeOpacity={0.7}
             >
               <Ionicons name="refresh-outline" size={14} color="#FFFFFF" />
@@ -733,15 +1071,15 @@ export default function TimingsScreen() {
             </View>
             <View style={styles.heroMetricDivider} />
             <View style={styles.heroMetricItem}>
-              <Ionicons name="leaf-outline" size={13} color="#80CBC4" style={{ marginBottom: 2 }} />
-              <Text style={styles.heroMetricVal}>{fmtSec(timings.NP_OT)}</Text>
-              <Text style={styles.heroMetricLabel}>Nutrient</Text>
-            </View>
-            <View style={styles.heroMetricDivider} />
-            <View style={styles.heroMetricItem}>
               <Ionicons name="sunny-outline" size={13} color="#FFE082" style={{ marginBottom: 2 }} />
               <Text style={styles.heroMetricVal}>{fmtSec(timings.LPP_OT ?? 43200)}</Text>
               <Text style={styles.heroMetricLabel}>Light ON</Text>
+            </View>
+            <View style={styles.heroMetricDivider} />
+            <View style={styles.heroMetricItem}>
+              <Ionicons name="moon-outline" size={13} color="#B39DDB" style={{ marginBottom: 2 }} />
+              <Text style={styles.heroMetricVal}>{fmtSec(timings.LLP_DI ?? 43200)}</Text>
+              <Text style={styles.heroMetricLabel}>Dark Rest</Text>
             </View>
           </View>
         </LinearGradient>
@@ -821,7 +1159,9 @@ export default function TimingsScreen() {
               </View>
               <View style={[styles.groupCountBadge, { backgroundColor: `${group.color}14` }]}>
                 <Text style={[styles.groupCountText, { color: group.color }]}>
-                  {group.items.length} {group.items.length === 1 ? 'timer' : 'timers'}
+                  {group.items.length > 0
+                    ? `${group.items.length} ${group.items.length === 1 ? 'timer' : 'timers'}`
+                    : 'Calibrated Pump'}
                 </Text>
               </View>
             </View>
@@ -902,133 +1242,232 @@ export default function TimingsScreen() {
               </View>
             )}
 
-            {/* Individual Timing Tiles */}
-            <View style={styles.tilesContainer}>
-              {group.items.map((item) => {
-                const val = timings[item.key] ?? item.def;
-                const isLight = item.key === 'LPP_OT' || item.key === 'LLP_DI' || item.key === 'LPP_DI';
-                const isQuickSmall = item.key.includes('OT') && !isLight;
-                const stepDelta = isLight ? 1800 : (isQuickSmall ? 5 : 60);
-
-                return (
-                  <View
-                    key={item.key}
-                    style={[
-                      styles.timingTile,
-                      {
-                        borderColor: borderC,
-                        backgroundColor: theme.dark ? 'rgba(255,255,255,0.02)' : '#FAFAFA',
-                      },
-                    ]}
+            {/* Calibration & Dosing Output Card for Dosing Pumps */}
+            {group.calibrationKey && (
+              <View
+                style={[
+                  styles.calibrationCard,
+                  {
+                    backgroundColor: theme.dark ? `${group.color}15` : `${group.color}0D`,
+                    borderColor: theme.dark ? `${group.color}35` : `${group.color}25`,
+                    marginBottom: group.items.length === 0 ? 12 : 6,
+                  },
+                ]}
+              >
+                <View style={styles.calibrationHeader}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                    <Ionicons name="speedometer-outline" size={15} color={group.color} />
+                    <Text style={[styles.calibrationTitle, { color: theme.colors.text }]}>
+                      Pump Flow Calibration
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.calibrationSetBtn, { backgroundColor: `${group.color}18`, borderColor: `${group.color}35` }]}
+                    onPress={() => {
+                      setActiveCalibrationPump({
+                        key: group.calibrationKey,
+                        name: group.pumpName,
+                        color: group.color,
+                        currentRate: calibrations[group.calibrationKey] || 1.2,
+                      });
+                    }}
+                    activeOpacity={0.7}
                   >
-                    {/* Top Row: Code Badge & Full Edit Button */}
-                    <View style={styles.tileTopRow}>
-                      <View style={[styles.tileCodeBadge, { backgroundColor: `${group.color}14` }]}>
-                        <Text style={[styles.tileCodeText, { color: group.color }]}>{item.shortLabel}</Text>
-                      </View>
+                    <Ionicons name="options-outline" size={12} color={group.color} />
+                    <Text style={[styles.calibrationSetText, { color: group.color }]}>Calibrate</Text>
+                  </TouchableOpacity>
+                </View>
 
-                      <TouchableOpacity
-                        style={[styles.tileTapToEdit, { backgroundColor: `${group.color}10`, borderColor: `${group.color}25` }]}
-                        onPress={() =>
-                          setActivePickerField({
-                            ...item,
-                            groupTitle: group.title,
-                            icon: group.icon,
-                            color: group.color,
-                          })
-                        }
-                        activeOpacity={0.65}
-                      >
-                        <Ionicons name="time-outline" size={13} color={group.color} />
-                        <Text style={[styles.tileTapText, { color: group.color }]}>Set Time</Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    {/* Middle: Title & Description */}
-                    <Text style={[styles.tileTitle, { color: theme.colors.text }]} numberOfLines={1}>
-                      {item.label}
+                {/* Calibration Rate & Stepper Row */}
+                <View style={styles.calibrationMainRow}>
+                  <View style={styles.calibrationRateInfo}>
+                    <Text style={[styles.calibrationRateLabel, { color: theme.colors.textSecondary }]}>
+                      Flow Rate:
                     </Text>
-                    <Text style={[styles.tileDesc, { color: theme.colors.textSecondary }]} numberOfLines={1}>
-                      {item.desc}
-                    </Text>
-
-                    {/* Bottom Row: Human-friendly Duration Pill + Stepper controls */}
-                    <View style={styles.tileBottomRow}>
-                      <TouchableOpacity
-                        style={[
-                          styles.tileDurationPill,
-                          {
-                            backgroundColor: `${group.color}10`,
-                            borderColor: `${group.color}30`,
-                          },
-                        ]}
-                        onPress={() =>
-                          setActivePickerField({
-                            ...item,
-                            groupTitle: group.title,
-                            icon: group.icon,
-                            color: group.color,
-                          })
-                        }
-                        activeOpacity={0.7}
-                      >
-                        <Ionicons name="timer" size={16} color={group.color} />
-                        <View>
-                          <Text style={[styles.tileDurationText, { color: group.color }]}>
-                            {fmtSec(val)}
-                          </Text>
-                          <Text style={[styles.tileSecondsRaw, { color: theme.colors.textSecondary }]}>
-                            {val}s total
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-
-                      {/* Tactile Micro Stepper Buttons */}
-                      <View style={styles.miniStepperGroup}>
-                        <TouchableOpacity
-                          style={[
-                            styles.miniStepBtn,
-                            {
-                              borderColor: `${group.color}35`,
-                              backgroundColor: theme.colors.surface || '#FFFFFF',
-                            },
-                          ]}
-                          onPress={() => handleQuickStep(item.key, -stepDelta)}
-                          activeOpacity={0.6}
-                        >
-                          <Ionicons name="remove" size={16} color={group.color} />
-                        </TouchableOpacity>
-
-                        <View style={styles.stepDeltaBadge}>
-                          <Text style={[styles.stepDeltaText, { color: theme.colors.textSecondary }]}>
-                            {stepDelta >= 60 ? `${stepDelta / 60}m` : `${stepDelta}s`}
-                          </Text>
-                        </View>
-
-                        <TouchableOpacity
-                          style={[
-                            styles.miniStepBtn,
-                            {
-                              borderColor: `${group.color}35`,
-                              backgroundColor: theme.colors.surface || '#FFFFFF',
-                            },
-                          ]}
-                          onPress={() => handleQuickStep(item.key, stepDelta)}
-                          activeOpacity={0.6}
-                        >
-                          <Ionicons name="add" size={16} color={group.color} />
-                        </TouchableOpacity>
-                      </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
+                      <Text style={[styles.calibrationRateValue, { color: group.color }]}>
+                        {(calibrations[group.calibrationKey] || 1.2).toFixed(1)}
+                      </Text>
+                      <Text style={[styles.calibrationRateUnit, { color: theme.colors.textSecondary }]}>
+                        ml/sec
+                      </Text>
                     </View>
                   </View>
-                );
-              })}
-            </View>
+
+                  {/* Quick +/- 0.1 ml/s Stepper */}
+                  <View style={styles.calibrationStepper}>
+                    <TouchableOpacity
+                      style={[styles.calStepBtn, { borderColor: `${group.color}35`, backgroundColor: cardBg }]}
+                      onPress={() => updateCalibration(group.calibrationKey, (calibrations[group.calibrationKey] || 1.2) - 0.1)}
+                      activeOpacity={0.6}
+                    >
+                      <Ionicons name="remove" size={14} color={group.color} />
+                    </TouchableOpacity>
+                    <Text style={[styles.calStepDeltaText, { color: theme.colors.textSecondary }]}>
+                      ±0.1
+                    </Text>
+                    <TouchableOpacity
+                      style={[styles.calStepBtn, { borderColor: `${group.color}35`, backgroundColor: cardBg }]}
+                      onPress={() => updateCalibration(group.calibrationKey, (calibrations[group.calibrationKey] || 1.2) + 0.1)}
+                      activeOpacity={0.6}
+                    >
+                      <Ionicons name="add" size={14} color={group.color} />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* Live Output Metrics Strip */}
+                <View style={[styles.calMetricsStrip, { borderTopColor: `${group.color}25` }]}>
+                  <View style={styles.calMetricCol}>
+                    <Text style={[styles.calMetricSub, { color: theme.colors.textSecondary }]}>Calibrated Rate</Text>
+                    <Text style={[styles.calMetricVal, { color: theme.colors.text }]}>
+                      {(calibrations[group.calibrationKey] || 1.2).toFixed(1)} ml/sec
+                    </Text>
+                  </View>
+                  <View style={[styles.calMetricDivider, { backgroundColor: `${group.color}25` }]} />
+                  <View style={styles.calMetricCol}>
+                    <Text style={[styles.calMetricSub, { color: theme.colors.textSecondary }]}>Flow Equivalent</Text>
+                    <Text style={[styles.calMetricVal, { color: theme.colors.text }]}>
+                      {((calibrations[group.calibrationKey] || 1.2) * 60).toFixed(0)} ml/min
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            )}
+
+            {/* Individual Timing Tiles */}
+            {group.items.length > 0 && (
+              <View style={styles.tilesContainer}>
+                {group.items.map((item) => {
+                  const val = timings[item.key] ?? item.def;
+                  const isLight = item.key === 'LPP_OT' || item.key === 'LLP_DI' || item.key === 'LPP_DI';
+                  const isQuickSmall = item.key.includes('OT') && !isLight;
+                  const stepDelta = isLight ? 1800 : (isQuickSmall ? 5 : 60);
+
+                  return (
+                    <View
+                      key={item.key}
+                      style={[
+                        styles.timingTile,
+                        {
+                          borderColor: borderC,
+                          backgroundColor: theme.dark ? 'rgba(255,255,255,0.02)' : '#FAFAFA',
+                        },
+                      ]}
+                    >
+                      {/* Top Row: Code Badge & Full Edit Button */}
+                      <View style={styles.tileTopRow}>
+                        <View style={[styles.tileCodeBadge, { backgroundColor: `${group.color}14` }]}>
+                          <Text style={[styles.tileCodeText, { color: group.color }]}>{item.shortLabel}</Text>
+                        </View>
+
+                        <TouchableOpacity
+                          style={[styles.tileTapToEdit, { backgroundColor: `${group.color}10`, borderColor: `${group.color}25` }]}
+                          onPress={() =>
+                            setActivePickerField({
+                              ...item,
+                              groupTitle: group.title,
+                              icon: group.icon,
+                              color: group.color,
+                            })
+                          }
+                          activeOpacity={0.65}
+                        >
+                          <Ionicons name="time-outline" size={13} color={group.color} />
+                          <Text style={[styles.tileTapText, { color: group.color }]}>Set Time</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {/* Middle: Title & Description */}
+                      <Text style={[styles.tileTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                        {item.label}
+                      </Text>
+                      <Text style={[styles.tileDesc, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                        {item.desc}
+                      </Text>
+
+                      {/* Bottom Row: Human-friendly Duration Pill + Stepper controls */}
+                      <View style={styles.tileBottomRow}>
+                        <TouchableOpacity
+                          style={[
+                            styles.tileDurationPill,
+                            {
+                              backgroundColor: isAuto ? '#FFA72614' : `${group.color}10`,
+                              borderColor: isAuto ? '#FFA72635' : `${group.color}30`,
+                            },
+                          ]}
+                          onPress={() => {
+                            if (isAuto) {
+                              promptAutoMode();
+                              return;
+                            }
+                            setActivePickerField({
+                              ...item,
+                              groupTitle: group.title,
+                              icon: group.icon,
+                              color: group.color,
+                            });
+                          }}
+                          activeOpacity={0.7}
+                        >
+                          <Ionicons name="timer" size={16} color={group.color} />
+                          <View>
+                            <Text style={[styles.tileDurationText, { color: group.color }]}>
+                              {fmtSec(val)}
+                            </Text>
+                            <Text style={[styles.tileSecondsRaw, { color: theme.colors.textSecondary }]}>
+                              {val}s total
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+
+                        {/* Tactile Micro Stepper Buttons */}
+                        <View style={styles.miniStepperGroup}>
+                          <TouchableOpacity
+                            style={[
+                              styles.miniStepBtn,
+                              {
+                                borderColor: `${group.color}35`,
+                                backgroundColor: theme.colors.surface || '#FFFFFF',
+                              },
+                            ]}
+                            onPress={() => handleQuickStep(item.key, -stepDelta)}
+                            activeOpacity={0.6}
+                          >
+                            <Ionicons name="remove" size={16} color={group.color} />
+                          </TouchableOpacity>
+
+                          <View style={styles.stepDeltaBadge}>
+                            <Text style={[styles.stepDeltaText, { color: theme.colors.textSecondary }]}>
+                              {stepDelta >= 60 ? `${stepDelta / 60}m` : `${stepDelta}s`}
+                            </Text>
+                          </View>
+
+                          <TouchableOpacity
+                            style={[
+                              styles.miniStepBtn,
+                              {
+                                borderColor: `${group.color}35`,
+                                backgroundColor: theme.colors.surface || '#FFFFFF',
+                              },
+                            ]}
+                            onPress={() => handleQuickStep(item.key, stepDelta)}
+                            activeOpacity={0.6}
+                          >
+                            <Ionicons name="add" size={16} color={group.color} />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
           </View>
         ))}
 
-        {/* Offline Warning Notice if disconnected */}
-        {!canPublish && (
+        {/* Offline or Auto Warning Notice */}
+        {!isDeviceOnline ? (
           <View
             style={[
               styles.offlineNoticeCard,
@@ -1048,7 +1487,27 @@ export default function TimingsScreen() {
               Device is currently offline. You can test and adjust values locally; publish will activate once connection restores.
             </Text>
           </View>
-        )}
+        ) : isAuto ? (
+          <View
+            style={[
+              styles.offlineNoticeCard,
+              {
+                backgroundColor: theme.dark ? 'rgba(255, 167, 38, 0.12)' : '#FFF3E0',
+                borderColor: theme.dark ? 'rgba(255, 167, 38, 0.3)' : '#FFE0B2',
+              },
+            ]}
+          >
+            <Ionicons name="sync-outline" size={20} color="#FB8C00" />
+            <Text
+              style={[
+                styles.offlineNoticeText,
+                { color: theme.dark ? '#FFA726' : '#E65100' },
+              ]}
+            >
+              System is running in AUTO mode. Duty cycles and timings are managed automatically by the controller. Switch to MANUAL mode to modify and publish duty cycles.
+            </Text>
+          </View>
+        ) : null}
       </ScrollView>
 
       {/* Floating Modern Save & Publish Bar */}
@@ -1064,17 +1523,19 @@ export default function TimingsScreen() {
         <TouchableOpacity
           style={[
             styles.saveBtn,
-            !canPublish && styles.saveBtnDisabled,
-            { opacity: isSaving ? 0.7 : !canPublish ? 0.65 : 1 },
+            (!isDeviceOnline || isAuto) && styles.saveBtnDisabled,
+            { opacity: isSaving ? 0.7 : !isDeviceOnline ? 0.65 : 1 },
           ]}
           onPress={handleSaveAndPublish}
-          disabled={!canPublish || isSaving}
+          disabled={!isDeviceOnline || isSaving}
           activeOpacity={0.85}
         >
           <LinearGradient
             colors={
-              !canPublish
+              !isDeviceOnline
                 ? ['#9E9E9E', '#757575']
+                : isAuto
+                ? ['#FFA726', '#FB8C00']
                 : hasChanges
                 ? ['#2E7D32', '#1B5E20']
                 : ['#388E3C', '#2E7D32']
@@ -1088,18 +1549,28 @@ export default function TimingsScreen() {
             ) : (
               <>
                 <Ionicons
-                  name={!canPublish ? 'lock-closed-outline' : hasChanges ? 'cloud-upload' : 'cloud-done-outline'}
+                  name={
+                    !isDeviceOnline
+                      ? 'lock-closed-outline'
+                      : isAuto
+                      ? 'sync-outline'
+                      : hasChanges
+                      ? 'cloud-upload'
+                      : 'cloud-done-outline'
+                  }
                   size={20}
                   color="#FFFFFF"
                 />
                 <Text style={styles.saveBtnText}>
-                  {!canPublish
+                  {!isDeviceOnline
                     ? (!isConnected ? 'Offline — No MQTT Connection' : 'Device Offline')
+                    : isAuto
+                    ? 'Auto Mode Active — Timings Locked'
                     : hasChanges
                     ? 'Save & Publish Changes'
                     : 'Publish Timings to Device'}
                 </Text>
-                {hasChanges && canPublish && (
+                {hasChanges && canPublish && !isAuto && (
                   <View style={styles.unsavedDotBadge}>
                     <Text style={styles.unsavedDotText}>Ready</Text>
                   </View>
@@ -1142,6 +1613,17 @@ export default function TimingsScreen() {
           field={activePickerField}
           onClose={() => setActivePickerField(null)}
           onSelect={(val) => handleTimingChange(activePickerField.key, val)}
+          theme={theme}
+        />
+      )}
+
+      {/* Dosing Pump Flow Calibration Modal */}
+      {activeCalibrationPump && (
+        <CalibrationModal
+          visible={!!activeCalibrationPump}
+          pump={activeCalibrationPump}
+          onClose={() => setActiveCalibrationPump(null)}
+          onSave={(pumpKey, rate) => updateCalibration(pumpKey, rate)}
           theme={theme}
         />
       )}
@@ -1860,6 +2342,145 @@ const styles = StyleSheet.create({
   modalApplyText: {
     color: '#FFFFFF',
     fontSize: 14,
+    fontWeight: '700',
+  },
+
+  /* Calibration Card */
+  calibrationCard: {
+    marginHorizontal: 12,
+    marginTop: 12,
+    marginBottom: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 12,
+  },
+  calibrationHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  calibrationTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  calibrationSetBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  calibrationSetText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  calibrationMainRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  calibrationRateInfo: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+  },
+  calibrationRateLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  calibrationRateValue: {
+    fontSize: 20,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  calibrationRateUnit: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  calibrationStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  calStepBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calStepDeltaText: {
+    fontSize: 9,
+    fontWeight: '700',
+    paddingHorizontal: 2,
+  },
+  calMetricsStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderTopWidth: 1,
+    paddingTop: 8,
+    marginTop: 2,
+  },
+  calMetricCol: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  calMetricSub: {
+    fontSize: 9,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  calMetricVal: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  calMetricDivider: {
+    width: 1,
+    height: 18,
+  },
+
+  /* Calibration Test Helper Card in Modal */
+  calTestHelperCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+    marginBottom: 8,
+  },
+  calTestTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  calTestInputLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    marginBottom: 3,
+  },
+  calTestInput: {
+    height: 32,
+    borderRadius: 6,
+    borderWidth: 1,
+    paddingHorizontal: 6,
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  calTestApplyBtn: {
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 15,
+  },
+  calTestApplyText: {
+    color: '#FFFFFF',
+    fontSize: 11,
     fontWeight: '700',
   },
 });

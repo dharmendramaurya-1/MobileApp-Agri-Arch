@@ -79,6 +79,21 @@ export default function LineChart({
     return { v, y: y(v), key: `y-${i}` };
   });
 
+  const formatUtcTime = (d) => {
+    let hours = d.getUTCHours();
+    const minutes = String(d.getUTCMinutes()).padStart(2, "0");
+    const ampm = hours >= 12 ? "PM" : "AM";
+    hours = hours % 12 || 12;
+    return `${String(hours).padStart(2, "0")}:${minutes} ${ampm}`;
+  };
+
+  const formatUtcDate = (d) => {
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const day = String(d.getUTCDate()).padStart(2, "0");
+    const month = months[d.getUTCMonth()];
+    return `${day} ${month}`;
+  };
+
   // X-axis: keep three labels so timestamps remain readable on mobile.
   const xTickPcts = data.length <= 5
     ? data.map((_, i) => i / Math.max(data.length - 1, 1))
@@ -89,8 +104,8 @@ export default function LineChart({
     const d = new Date(t);
     const label =
       tSpan > 2 * 24 * 3600 * 1000
-        ? d.toLocaleDateString([], { day: "numeric", month: "short" })
-        : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        ? formatUtcDate(d)
+        : formatUtcTime(d);
     return { key: `x-${i}`, label, px: points[idx].px };
   });
 
@@ -223,7 +238,7 @@ export default function LineChart({
         >
           <Text style={[styles.pointTooltipValue, { color }]}>{fmt(selectedPoint.value)}{unit ? ` ${unit}` : ""}</Text>
           <Text style={styles.pointTooltipTime}>
-            {new Date(selectedPoint.time).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+            {`${formatUtcDate(new Date(selectedPoint.time))}, ${formatUtcTime(new Date(selectedPoint.time))}`}
           </Text>
         </View>
       )}

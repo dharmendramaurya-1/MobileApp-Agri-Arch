@@ -86,8 +86,9 @@ export default function SensorHistory() {
   const fetchHistory = useCallback(async () => {
     try {
       const { publisherId } = getDevicePublisherAndKey();
-      const toMs = Date.now() + 60 * 60 * 1000;
-      const fromMs = Date.now() - 7 * 24 * 60 * 60 * 1000; // last 7 days
+      const deviceNow = Date.now() + 5.5 * 60 * 60 * 1000;
+      const toMs = deviceNow + 24 * 60 * 60 * 1000;
+      const fromMs = deviceNow - 7 * 24 * 60 * 60 * 1000; // last 7 days
       await fetchAllSensorData(fromMs, toMs, 1000, publisherId);
     } catch (err) {
       console.error("Error fetching sensor history:", err);
@@ -288,11 +289,12 @@ export default function SensorHistory() {
     if (liveValue !== undefined && liveValue !== null) {
       const liveStatus = getSensorStatus(sensorKey, liveValue).flag || "Normal";
       const newestHistTime = mappedHistory[0]?.timeMs || 0;
-      if (mappedHistory.length === 0 || Date.now() - newestHistTime > 30000) {
+      const deviceNow = Date.now() + 5.5 * 60 * 60 * 1000;
+      if (mappedHistory.length === 0 || deviceNow - newestHistTime > 30000) {
         mappedHistory.unshift({
-          timeMs: Date.now(),
-          time: formatReadingTime(Date.now()),
-          date: `${formatReadingDate(Date.now())} (Live)`,
+          timeMs: deviceNow,
+          time: formatReadingTime(deviceNow),
+          date: `${formatReadingDate(deviceNow)} (Live)`,
           value:
             formatValue(liveValue, sensor.unit) +
             (sensor.unit ? ` ${sensor.unit}` : ""),

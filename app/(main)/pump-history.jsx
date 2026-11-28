@@ -1,23 +1,32 @@
-// app/(main)/pump-history.jsx
+// app/(main)/pump-history.jsx — Neat & Clean Equipment History & Control
 import { Ionicons } from "@expo/vector-icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocalSearchParams } from "expo-router";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
+  Animated,
   Dimensions,
   Modal,
   RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
 } from "react-native";
+import {
+  InletValveIcon,
+  OutletValveIcon,
+  WaterPumpIcon,
+} from "../../components/SvgIcons";
 import LineChart from "../../components/LineChart";
-import LiveChartCard from "../../components/LiveChartCard";
 import ZoomableChart from "../../components/ZoomableChart";
 import { useMqtt } from "../../src/context/MqttContext";
 import { useScroll, useScrollReset } from "../../src/context/ScrollContext";
+import { useSystemMode } from "../../src/context/SystemModeContext";
 import { useTheme } from "../../src/context/ThemContext";
 import useLiveMqttWindow from "../../src/hooks/useLiveMqttWindow";
 import {
@@ -29,16 +38,18 @@ import {
   parseEventMask,
 } from "../../src/utils/deviceStatusParser";
 
-const { width, height } = Dimensions.get("window"); // ✅ Added height
+const { width, height } = Dimensions.get("window");
 const PAGE_SIZE = 10;
 const MAX_GRAPH_POINTS = 200;
-const MAX_TABLE_ROWS = 100;
+const MAX_TABLE_ROWS = 150;
+
 const RANGE_DAYS = {
   "1h": 1 / 24,
   "1d": 1,
   "7d": 7,
   "30d": 30,
 };
+
 const RANGE_LABELS = {
   "1h": "Last 1h",
   "1d": "Last 24h",
@@ -46,61 +57,190 @@ const RANGE_LABELS = {
   "30d": "Last 30d",
 };
 
-// The fullscreen chart is drawn wider than the screen; pinch to zoom in and
-// swipe to pan across the whole time range.
 const ZOOM_CHART_WIDTH = height - 80;
 const ZOOM_CHART_HEIGHT = width - 60;
 
+// ── 4 Supported Equipment Definitions ──
+const ACTUATORS = [
+  {
+    id: "water_pump",
+    key: "water_pump",
+    eventKey: "waterPump",
+    displayName: "Water Pump",
+    shortName: "Water Pump",
+    description: "Main water circulation pump",
+    icon: "water-outline",
+    svgIcon: WaterPumpIcon,
+    accentColor: "#2E7D32",
+    activeLabel: "ON",
+    inactiveLabel: "OFF",
+    activeVerb: "RUNNING",
+    inactiveVerb: "STOPPED",
+    category: "pump",
+  },
+  {
+    id: "nutrient_pump",
+    key: "nutrient_pump",
+    eventKey: "nutrientPump",
+    displayName: "Nutrient Pump",
+    shortName: "Nutrient Pump",
+    description: "Nutrient solution dosing pump",
+    icon: "leaf-outline",
+    svgIcon: WaterPumpIcon,
+    accentColor: "#43A047",
+    activeLabel: "ON",
+    inactiveLabel: "OFF",
+    activeVerb: "RUNNING",
+    inactiveVerb: "STOPPED",
+    category: "pump",
+  },
+  {
+    id: "water_ILvalve",
+    key: "water_ILvalve",
+    eventKey: "inletValve",
+    displayName: "Inlet Valve",
+    shortName: "Inlet Valve",
+    description: "Water reservoir inlet control valve",
+    icon: "arrow-down-circle-outline",
+    svgIcon: InletValveIcon,
+    accentColor: "#0288D1",
+    activeLabel: "OPEN",
+    inactiveLabel: "CLOSED",
+    activeVerb: "OPEN",
+    inactiveVerb: "CLOSED",
+    category: "valve",
+  },
+  {
+    id: "water_OLvalve",
+    key: "water_OLvalve",
+    eventKey: "outletValve",
+    displayName: "Outlet Valve",
+    shortName: "Outlet Valve",
+    description: "Water reservoir outlet drainage valve",
+    icon: "arrow-up-circle-outline",
+    svgIcon: OutletValveIcon,
+    accentColor: "#FF9800",
+    activeLabel: "OPEN",
+    inactiveLabel: "CLOSED",
+    activeVerb: "OPEN",
+    inactiveVerb: "CLOSED",
+    category: "valve",
+  },
+];
+
 export default function PumpHistory() {
   const { theme } = useTheme();
-  // ✅ Safe theme fallback
   const safeTheme = theme || {
     colors: {
       background: "#fff",
       text: "#000",
       textSecondary: "#666",
-      primary: "#007AFF",
+      primary: "#2E7D32",
       surface: "#fff",
       surfaceVariant: "#f5f5f5",
       border: "#ddd",
+      card: "#fff",
     },
   };
+
+  const cardBg = safeTheme.colors.card || safeTheme.colors.surface || "#FFFFFF";
+  const borderC = safeTheme.colors.border || "#E8E8E8";
 
   const { onScroll, headerHeight } = useScroll();
   const scrollRef = useRef(null);
   useScrollReset(scrollRef);
+
   const {
     getSelectedDeviceId,
     getSelectedExternalKey,
     selectedExternalKey,
     externalKey,
     availableDevices,
+    getSelectedDeviceName,
+    getSelectedDeviceActuatorStatus,
+    isConnected,
+    deviceOnlineStatus,
+    publishActuatorStatus,
   } = useMqtt();
 
+  const { isManualMode, switchToManual } = useSystemMode();
+
+  // ── Navigation & Query Params ──
+  const params = useLocalSearchParams();
+  const routeActuator = params?.actuator || params?.type || params?.pump;
+  const initialActuatorId = useMemo(() => {
+    if (routeActuator && ACTUATORS.some((a) => a.id === routeActuator || a.key === routeActuator)) {
+      return routeActuator;
+    }
+    return "water_pump";
+  }, [routeActuator]);
+
+  const [selectedActuatorId, setSelectedActuatorId] = useState(initialActuatorId);
+
+  useEffect(() => {
+    if (routeActuator && ACTUATORS.some((a) => a.id === routeActuator || a.key === routeActuator)) {
+      setSelectedActuatorId(routeActuator);
+    }
+  }, [routeActuator]);
+
+  const currentActuator = useMemo(() => {
+    return ACTUATORS.find((a) => a.id === selectedActuatorId) || ACTUATORS[0];
+  }, [selectedActuatorId]);
+
+  const isPump = currentActuator.category === "pump";
+  const selectedDeviceName = getSelectedDeviceName ? getSelectedDeviceName() : null;
+
+  const actuatorStatus = getSelectedDeviceActuatorStatus();
+  const deviceKey = selectedExternalKey || externalKey;
+
+  const isDeviceOnline = useMemo(() => {
+    if (!deviceKey) return false;
+    return deviceOnlineStatus[deviceKey] === true;
+  }, [deviceKey, deviceOnlineStatus]);
+
+  const deviceLocked = !isConnected || !isDeviceOnline;
+
+  // ── Local Control State ──
+  const [isToggling, setIsToggling] = useState(false);
+  const [toggleTimes, setToggleTimes] = useState({});
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+
+  const isCurrentOn = Boolean(actuatorStatus?.[currentActuator.key]);
+  const prevIsOn = useRef(isCurrentOn);
+
+  useEffect(() => {
+    if (prevIsOn.current !== isCurrentOn) {
+      prevIsOn.current = isCurrentOn;
+      Animated.sequence([
+        Animated.timing(pulseAnim, { toValue: 1.025, duration: 120, useNativeDriver: true }),
+        Animated.timing(pulseAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
+      ]).start();
+    }
+  }, [isCurrentOn, pulseAnim]);
+
+  // ── History View States ──
   const [timeRange, setTimeRange] = useState("1d");
   const [activeTab, setActiveTab] = useState("table");
   const [allTableData, setAllTableData] = useState([]);
-  const [tableSortOrder, setTableSortOrder] = useState("desc"); // 'desc' = latest time first
+  const [tableSortOrder, setTableSortOrder] = useState("desc");
   const [graphData, setGraphData] = useState([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [isTableLoading, setIsTableLoading] = useState(false);
   const [isGraphLoading, setIsGraphLoading] = useState(false);
-  const [selectedPump, setSelectedPump] = useState("both");
-  const [isPumpDropdownOpen, setIsPumpDropdownOpen] = useState(false);
   const [isZoomed, setIsZoomed] = useState(false);
   const [selectedPoint, setSelectedPoint] = useState(null);
-  const [error, setError] = useState(null); // ✅ Added error state
+  const [error, setError] = useState(null);
 
-  // ── Real-time rolling 10-min window of pump states from live MQTT ──
-  const liveDeviceKey = selectedExternalKey || externalKey;
+  // ── Real-time Rolling MQTT Window ──
   const livePumpRaw = useLiveMqttWindow({
-    deviceKey: liveDeviceKey,
-    enabled: !!liveDeviceKey,
+    deviceKey,
+    enabled: !!deviceKey,
     extractPoint: (parsed) => {
       let waterPump = null;
       let nutrientPump = null;
+      let inletValve = null;
+      let outletValve = null;
 
-      // 1. Check EventMask first (published immediately on command responses!)
       const em =
         typeof parsed?.eventMask === "number"
           ? parsed.eventMask
@@ -111,81 +251,53 @@ export default function PumpHistory() {
         const parsedEm = parseEventMask(em);
         if (parsedEm.waterPump !== null) waterPump = parsedEm.waterPump;
         if (parsedEm.nutrientPump !== null) nutrientPump = parsedEm.nutrientPump;
+        if (parsedEm.inletValve !== null) inletValve = parsedEm.inletValve;
+        if (parsedEm.outletValve !== null) outletValve = parsedEm.outletValve;
       }
 
-      // 2. Direct boolean fields
-      if (typeof parsed?.water_pump === "boolean")
-        waterPump = parsed.water_pump;
-      if (typeof parsed?.nutrient_pump === "boolean")
-        nutrientPump = parsed.nutrient_pump;
+      if (typeof parsed?.water_pump === "boolean") waterPump = parsed.water_pump;
+      if (typeof parsed?.nutrient_pump === "boolean") nutrientPump = parsed.nutrient_pump;
+      if (typeof parsed?.water_ILvalve === "boolean") inletValve = parsed.water_ILvalve;
+      if (typeof parsed?.water_OLvalve === "boolean") outletValve = parsed.water_OLvalve;
 
-      // 3. DevStat bitmask also carries pump flags (e.g. status responses)
       const flags = parsed?.deviceStatusFlags;
       if (flags) {
         if (typeof flags.waterPump === "boolean") waterPump = flags.waterPump;
-        if (typeof flags.nutrientPump === "boolean")
-          nutrientPump = flags.nutrientPump;
+        if (typeof flags.nutrientPump === "boolean") nutrientPump = flags.nutrientPump;
+        if (typeof flags.inletValve === "boolean") inletValve = flags.inletValve;
+        if (typeof flags.outletValve === "boolean") outletValve = flags.outletValve;
       }
 
-      if (waterPump === null && nutrientPump === null) return null;
+      if (
+        waterPump === null &&
+        nutrientPump === null &&
+        inletValve === null &&
+        outletValve === null
+      ) {
+        return null;
+      }
+
+      let eventTime = getDeviceAlignedNow();
+      const rawTime = parsed?.time ?? parsed?.t ?? parsed?.timestamp;
+      if (typeof rawTime === "number" && rawTime > 0) {
+        if (rawTime > 1e16) {
+          eventTime = Math.floor(rawTime / 1e6);
+        } else if (rawTime < 1e11) {
+          eventTime = rawTime * 1000;
+        } else {
+          eventTime = rawTime;
+        }
+      }
+
       return {
-        time: parsed?.time || parsed?.t || parsed?.timestamp || undefined,
+        time: eventTime,
         waterPump: !!waterPump,
         nutrientPump: !!nutrientPump,
+        inletValve: !!inletValve,
+        outletValve: !!outletValve,
       };
     },
   });
-
-  // Encode raw water/nutrient flags into the same 0/1…3 series as the graph
-  const livePumpPoints = useMemo(() => {
-    return livePumpRaw.map((s) => {
-      let value = 0;
-      if (selectedPump === "water") {
-        value = s.waterPump ? 1 : 0;
-      } else if (selectedPump === "nutrient") {
-        value = s.nutrientPump ? 1 : 0;
-      } else {
-        value = (s.waterPump ? 1 : 0) + (s.nutrientPump ? 2 : 0);
-      }
-      return { time: s.time, value };
-    });
-  }, [livePumpRaw, selectedPump]);
-
-  // Current pump state label + stats for the live card (meaningful for ON/OFF)
-  const livePumpStats = useMemo(() => {
-    const last = livePumpRaw[livePumpRaw.length - 1];
-    if (!last) return [];
-    const colors =
-      selectedPump === "water"
-        ? "#2196F3"
-        : selectedPump === "nutrient"
-          ? "#4CAF50"
-          : safeTheme.colors.primary;
-    let state = "OFF";
-    if (selectedPump === "water") {
-      state = last.waterPump ? "ON" : "OFF";
-    } else if (selectedPump === "nutrient") {
-      state = last.nutrientPump ? "ON" : "OFF";
-    } else {
-      if (last.waterPump && last.nutrientPump) state = "Both";
-      else if (last.waterPump) state = "Water";
-      else if (last.nutrientPump) state = "Nutrient";
-    }
-    const stateColor = state === "OFF" ? "#F44336" : colors;
-    return [
-      { label: "State", value: state, color: stateColor },
-      {
-        label: "Points",
-        value: String(livePumpRaw.length),
-        color: safeTheme.colors.text,
-      },
-    ];
-  }, [
-    livePumpRaw,
-    selectedPump,
-    safeTheme.colors.primary,
-    safeTheme.colors.text,
-  ]);
 
   const getDevicePublisherAndKey = useCallback(() => {
     const selectedDevId = getSelectedDeviceId?.();
@@ -202,18 +314,22 @@ export default function PumpHistory() {
     return { publisherId: selectedDevId, externalKey: selectedExtKey };
   }, [getSelectedDeviceId, getSelectedExternalKey, availableDevices]);
 
+  // Device timestamp on hardware has IST offset (+5.5 hrs) embedded into its raw epoch.
+  // We align client-generated live events with the device's timeline so both match.
+  const getDeviceAlignedNow = useCallback(() => Date.now() + 5.5 * 60 * 60 * 1000, []);
+
+  // ── Fetch Historical Telemetry ──
   const fetchAllData = useCallback(async () => {
     setIsTableLoading(true);
     setIsGraphLoading(true);
-    setError(null); // ✅ Clear previous errors
+    setError(null);
     try {
-      const days = RANGE_DAYS[timeRange] || 7;
-      // Add 1 hour buffer to prevent device clock skew from cutting off the latest records
-      const toMs = Date.now() + 60 * 60 * 1000;
-      const fromMs = Date.now() - days * 24 * 60 * 60 * 1000;
+      const days = RANGE_DAYS[timeRange] || 1;
+      const deviceNow = getDeviceAlignedNow();
+      const toMs = deviceNow + 24 * 60 * 60 * 1000;
+      const fromMs = deviceNow - days * 24 * 60 * 60 * 1000;
       const { publisherId, externalKey } = getDevicePublisherAndKey();
 
-      // Fetch both deviceStatus (DevStat) and eventMask (EventMask) in parallel
       const [devStatResult, eventMaskResult] = await Promise.all([
         fetchAllSensorHistorical({
           sensorKey: "deviceStatus",
@@ -235,7 +351,6 @@ export default function PumpHistory() {
 
       const eventsMap = new Map();
 
-      // Populate events from DevStat records
       if (devStatResult.success && Array.isArray(devStatResult.data)) {
         devStatResult.data
           .filter((d) => d.value != null)
@@ -246,45 +361,48 @@ export default function PumpHistory() {
               time: d.time,
               waterPump: parsed.waterPump,
               nutrientPump: parsed.nutrientPump,
+              inletValve: parsed.inletValve,
+              outletValve: parsed.outletValve,
+              source: "Telemetry Log",
               rawStatus: d.value,
               eventMask: null,
             });
           });
       }
 
-      // Merge / add events from EventMask records (published on actions)
       if (eventMaskResult.success && Array.isArray(eventMaskResult.data)) {
         eventMaskResult.data
           .filter((d) => d.value != null)
           .forEach((d, idx) => {
             const parsedEm = parseEventMask(d.value);
-            const hasPumpBit =
-              parsedEm.waterPump !== null || parsedEm.nutrientPump !== null;
+            const hasActuatorBit =
+              parsedEm.waterPump !== null ||
+              parsedEm.nutrientPump !== null ||
+              parsedEm.inletValve !== null ||
+              parsedEm.outletValve !== null;
 
             if (eventsMap.has(d.time)) {
               const existing = eventsMap.get(d.time);
               eventsMap.set(d.time, {
                 ...existing,
-                waterPump:
-                  parsedEm.waterPump !== null
-                    ? parsedEm.waterPump
-                    : existing.waterPump,
-                nutrientPump:
-                  parsedEm.nutrientPump !== null
-                    ? parsedEm.nutrientPump
-                    : existing.nutrientPump,
+                waterPump: parsedEm.waterPump !== null ? parsedEm.waterPump : existing.waterPump,
+                nutrientPump: parsedEm.nutrientPump !== null ? parsedEm.nutrientPump : existing.nutrientPump,
+                inletValve: parsedEm.inletValve !== null ? parsedEm.inletValve : existing.inletValve,
+                outletValve: parsedEm.outletValve !== null ? parsedEm.outletValve : existing.outletValve,
+                source: "Command Event",
                 eventMask: d.value,
-                eventMaskFlags: parsedEm,
               });
-            } else if (hasPumpBit) {
+            } else if (hasActuatorBit) {
               eventsMap.set(d.time, {
                 id: `eventmask-${d.time}-${idx}`,
                 time: d.time,
                 waterPump: parsedEm.waterPump ?? false,
                 nutrientPump: parsedEm.nutrientPump ?? false,
+                inletValve: parsedEm.inletValve ?? false,
+                outletValve: parsedEm.outletValve ?? false,
+                source: "Command Event",
                 rawStatus: null,
                 eventMask: d.value,
-                eventMaskFlags: parsedEm,
               });
             }
           });
@@ -293,60 +411,33 @@ export default function PumpHistory() {
       const events = Array.from(eventsMap.values());
 
       if (events.length > 0) {
-        // Do NOT downsample table events - keep raw latest events sorted by time
         const sortedTable = [...events].sort((a, b) =>
-          tableSortOrder === "asc"
-            ? (a.time || 0) - (b.time || 0)
-            : (b.time || 0) - (a.time || 0)
+          tableSortOrder === "asc" ? (a.time || 0) - (b.time || 0) : (b.time || 0) - (a.time || 0)
         );
         setAllTableData(sortedTable.slice(0, MAX_TABLE_ROWS));
 
-        // Build graph data
         const graphPoints = events.map((e) => ({
           time: e.time,
-          value:
-            selectedPump === "water"
-              ? e.waterPump
-                ? 1
-                : 0
-              : selectedPump === "nutrient"
-                ? e.nutrientPump
-                  ? 1
-                  : 0
-                : (e.waterPump ? 1 : 0) + (e.nutrientPump ? 2 : 0),
+          value: e[currentActuator.eventKey] ? 1 : 0,
         }));
         setGraphData(downsampleData(graphPoints, MAX_GRAPH_POINTS));
       } else {
         setAllTableData([]);
         setGraphData([]);
         if (!devStatResult.success && !eventMaskResult.success) {
-          setError("Failed to fetch data");
+          setError("Failed to fetch historical telemetry from server.");
         }
       }
-    } catch (error) {
-      console.error("Pump history fetch error:", error);
-      setError("Failed to load pump history data"); // ✅ Set error
+    } catch (err) {
+      console.error("Equipment history fetch error:", err);
+      setError("Failed to load equipment history data");
       setAllTableData([]);
       setGraphData([]);
     } finally {
       setIsTableLoading(false);
       setIsGraphLoading(false);
     }
-  }, [timeRange, selectedPump, getDevicePublisherAndKey, tableSortOrder]);
-
-  const toggleTableSortOrder = useCallback(() => {
-    setTableSortOrder((prevOrder) => {
-      const nextOrder = prevOrder === "desc" ? "asc" : "desc";
-      setAllTableData((prevData) =>
-        [...prevData].sort((a, b) =>
-          nextOrder === "asc"
-            ? (a.time || 0) - (b.time || 0)
-            : (b.time || 0) - (a.time || 0)
-        )
-      );
-      return nextOrder;
-    });
-  }, []);
+  }, [timeRange, currentActuator.eventKey, getDevicePublisherAndKey, tableSortOrder]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -354,105 +445,222 @@ export default function PumpHistory() {
     fetchAllData();
   }, [fetchAllData]);
 
-  // Merge live real-time MQTT points with historical records so toggle events immediately reflect in the table
+  const toggleTableSortOrder = useCallback(() => {
+    setTableSortOrder((prevOrder) => {
+      const nextOrder = prevOrder === "desc" ? "asc" : "desc";
+      setAllTableData((prevData) =>
+        [...prevData].sort((a, b) =>
+          nextOrder === "asc" ? (a.time || 0) - (b.time || 0) : (b.time || 0) - (a.time || 0)
+        )
+      );
+      return nextOrder;
+    });
+  }, []);
+
+  // ── Merge Live Points with Table Data ──
   const displayTableData = useMemo(() => {
-    if (!livePumpRaw || livePumpRaw.length === 0) {
-      return allTableData;
-    }
-    const maxHistTime = allTableData.reduce(
-      (max, d) => Math.max(max, d.time || 0),
-      0
-    );
-    const newLiveEvents = livePumpRaw
-      .filter((lp) => (lp.time || 0) > maxHistTime)
-      .map((lp, idx) => ({
-        id: `live-${lp.time}-${idx}`,
-        time: lp.time,
-        waterPump: lp.waterPump,
-        nutrientPump: lp.nutrientPump,
-        rawStatus: null,
-      }));
+    const combined = [...allTableData];
+    const seenTimes = new Set();
+    allTableData.forEach((d) => {
+      if (d.time) {
+        seenTimes.add(Math.floor(d.time / 1500));
+      }
+    });
 
-    if (newLiveEvents.length === 0) {
-      return allTableData;
+    if (livePumpRaw && livePumpRaw.length > 0) {
+      livePumpRaw.forEach((lp, idx) => {
+        const key = Math.floor((lp.time || 0) / 1500);
+        if (!seenTimes.has(key)) {
+          seenTimes.add(key);
+          combined.push({
+            id: `live-${lp.time}-${idx}`,
+            time: lp.time || Date.now(),
+            waterPump: lp.waterPump,
+            nutrientPump: lp.nutrientPump,
+            inletValve: lp.inletValve,
+            outletValve: lp.outletValve,
+            source: "Live Telemetry",
+            rawStatus: null,
+          });
+        }
+      });
     }
 
-    const combined = [...newLiveEvents, ...allTableData];
+    // Ensure immediate live state is visible if current live state differs from newest record
+    if (actuatorStatus && typeof actuatorStatus[currentActuator.key] === "boolean") {
+      const currentActVal = Boolean(actuatorStatus[currentActuator.key]);
+      const actUpdatedMs = actuatorStatus.lastUpdated
+        ? new Date(actuatorStatus.lastUpdated).getTime()
+        : null;
+
+      const sortedDesc = [...combined].sort((a, b) => (b.time || 0) - (a.time || 0));
+      const latestEvent = sortedDesc[0];
+
+      if (latestEvent) {
+        const latestVal = Boolean(latestEvent[currentActuator.eventKey]);
+        if (latestVal !== currentActVal) {
+          const liveTime = actUpdatedMs && actUpdatedMs > (latestEvent.time || 0) ? actUpdatedMs : getDeviceAlignedNow();
+          combined.push({
+            id: `live-current-state-${liveTime}`,
+            time: liveTime,
+            waterPump: Boolean(actuatorStatus.water_pump),
+            nutrientPump: Boolean(actuatorStatus.nutrient_pump),
+            inletValve: Boolean(actuatorStatus.water_ILvalve),
+            outletValve: Boolean(actuatorStatus.water_OLvalve),
+            source: "Live State",
+            rawStatus: null,
+          });
+        }
+      } else {
+        const liveNow = getDeviceAlignedNow();
+        combined.push({
+          id: `live-current-state-${liveNow}`,
+          time: liveNow,
+          waterPump: Boolean(actuatorStatus.water_pump),
+          nutrientPump: Boolean(actuatorStatus.nutrient_pump),
+          inletValve: Boolean(actuatorStatus.water_ILvalve),
+          outletValve: Boolean(actuatorStatus.water_OLvalve),
+          source: "Live State",
+          rawStatus: null,
+        });
+      }
+    }
+
     return combined.sort((a, b) =>
-      tableSortOrder === "asc"
-        ? (a.time || 0) - (b.time || 0)
-        : (b.time || 0) - (a.time || 0)
+      tableSortOrder === "asc" ? (a.time || 0) - (b.time || 0) : (b.time || 0) - (a.time || 0)
     );
-  }, [allTableData, livePumpRaw, tableSortOrder]);
+  }, [allTableData, livePumpRaw, tableSortOrder, actuatorStatus, currentActuator.key, currentActuator.eventKey, getDeviceAlignedNow]);
+
+  // Synchronize graph data with table data (including live points)
+  useEffect(() => {
+    if (displayTableData.length > 0) {
+      const chronological = [...displayTableData].sort((a, b) => (a.time || 0) - (b.time || 0));
+      const graphPoints = chronological.map((e) => ({
+        time: e.time,
+        value: e[currentActuator.eventKey] ? 1 : 0,
+      }));
+      setGraphData(downsampleData(graphPoints, MAX_GRAPH_POINTS));
+    }
+  }, [displayTableData, currentActuator.eventKey]);
 
   // Client-side pagination
   const tableTotal = displayTableData.length;
   const totalPages = Math.max(1, Math.ceil(tableTotal / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
-  const pageData = displayTableData.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE,
-  );
-
+  const pageData = displayTableData.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const startIndex = tableTotal > 0 ? (safePage - 1) * PAGE_SIZE + 1 : 0;
   const endIndex = Math.min(safePage * PAGE_SIZE, tableTotal);
 
+  // ── Pump-Only Interactive Toggle ──
+  const handleToggle = useCallback(
+    async (actuator, nextValue) => {
+      // Valves do not have switch controls
+      if (actuator.category !== "pump") return;
+
+      if (!deviceKey) {
+        Alert.alert("Error", "No device selected");
+        return;
+      }
+      if (!isManualMode) {
+        Alert.alert(
+          "🤖 AUTO Mode Active",
+          `Cannot control "${actuator.displayName}" while system is in AUTO mode.\n\nSwitch to MANUAL mode now?`,
+          [
+            { text: "No", style: "cancel" },
+            {
+              text: "Switch to Manual",
+              onPress: async () => {
+                try {
+                  await switchToManual();
+                } catch (e) {
+                  console.error("Failed to switch to manual:", e);
+                }
+              },
+            },
+          ]
+        );
+        return;
+      }
+      if (deviceLocked) {
+        Alert.alert(
+          "Device Not Ready",
+          !isDeviceOnline
+            ? "Device is offline. Please wait for device to reconnect."
+            : "Device connection is not ready. Please wait."
+        );
+        return;
+      }
+
+      setIsToggling(true);
+      const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      try {
+        const currentPending = {
+          water_pump: actuatorStatus?.water_pump ?? false,
+          nutrient_pump: actuatorStatus?.nutrient_pump ?? false,
+          water_ILvalve: actuatorStatus?.water_ILvalve ?? false,
+          water_OLvalve: actuatorStatus?.water_OLvalve ?? false,
+          ac_stat: actuatorStatus?.ac_stat ?? false,
+          led: actuatorStatus?.led ?? false,
+          dimming: actuatorStatus?.dimming ?? 0,
+          BUZ_ACK: false,
+          [actuator.key]: nextValue,
+        };
+
+        const success = await publishActuatorStatus(deviceKey, currentPending);
+        if (success) {
+          setToggleTimes((prev) => ({ ...prev, [actuator.id]: timeStr }));
+          const toggleEventTime = getDeviceAlignedNow();
+          const newLiveEvent = {
+            id: `manual-toggle-${toggleEventTime}`,
+            time: toggleEventTime,
+            waterPump: actuator.key === "water_pump" ? nextValue : (actuatorStatus?.water_pump ?? false),
+            nutrientPump: actuator.key === "nutrient_pump" ? nextValue : (actuatorStatus?.nutrient_pump ?? false),
+            inletValve: actuator.key === "water_ILvalve" ? nextValue : (actuatorStatus?.water_ILvalve ?? false),
+            outletValve: actuator.key === "water_OLvalve" ? nextValue : (actuatorStatus?.water_OLvalve ?? false),
+            source: "App Toggle",
+            rawStatus: null,
+          };
+          setAllTableData((prev) => [newLiveEvent, ...prev]);
+        }
+      } catch (err) {
+        console.error("Failed to toggle actuator:", err);
+      } finally {
+        setIsToggling(false);
+      }
+    },
+    [deviceKey, isManualMode, switchToManual, deviceLocked, isDeviceOnline, actuatorStatus, publishActuatorStatus, getDeviceAlignedNow]
+  );
+
   const formatTime = (ms) => {
     if (!ms) return "--";
-    const d = new Date(ms);
-    // Hardware timestamp is already formatted to Indian Standard Time (IST).
-    // Using UTC date/time getters avoids double-applying the timezone offset (+5:30) on local devices.
-    const months = [
-      "Jan",
-      "Feb",
-      "Mar",
-      "Apr",
-      "May",
-      "Jun",
-      "Jul",
-      "Aug",
-      "Sep",
-      "Oct",
-      "Nov",
-      "Dec",
-    ];
+    let validMs = ms;
+    if (typeof validMs === "number") {
+      if (validMs > 1e16) validMs = Math.floor(validMs / 1e6); // nanoseconds to ms
+      else if (validMs < 1e11) validMs = validMs * 1000; // seconds to ms
+    }
+    const d = new Date(validMs);
+    if (isNaN(d.getTime())) return "--";
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    // Device timestamp is already fixed to IST; use UTC methods to prevent double-applying timezone offset
     const day = String(d.getUTCDate()).padStart(2, "0");
     const month = months[d.getUTCMonth()];
-    const year = d.getUTCFullYear();
     let hours = d.getUTCHours();
     const minutes = String(d.getUTCMinutes()).padStart(2, "0");
     const ampm = hours >= 12 ? "PM" : "AM";
-    hours = hours % 12;
-    hours = hours ? hours : 12;
+    hours = hours % 12 || 12;
     const formattedHours = String(hours).padStart(2, "0");
-    return `${day} ${month} ${year}, ${formattedHours}:${minutes} ${ampm}`;
+    return `${day} ${month}, ${formattedHours}:${minutes} ${ampm}`;
   };
 
-  const getStatusColor = (on) => (on ? "#4CAF50" : "#F44336");
-  const getStatusLabel = (on) => (on ? "ON" : "OFF");
-
-  // ✅ Fixed icon names
-  const getPumpIcon = (pump) => {
-    switch (pump) {
-      case "water":
-        return "water-outline";
-      case "nutrient":
-        return "leaf-outline";
-      default:
-        return "layers-outline";
-    }
-  };
-
+  const SvgIcon = currentActuator.svgIcon;
+  const statusColor = isCurrentOn ? currentActuator.accentColor : "#757575";
 
   return (
     <>
       <ScrollView
         ref={scrollRef}
-        style={[
-          styles.container,
-          { backgroundColor: safeTheme.colors.background },
-        ]}
-        contentContainerStyle={{ paddingTop: headerHeight }}
+        style={[styles.container, { backgroundColor: safeTheme.colors.background }]}
+        contentContainerStyle={{ paddingTop: headerHeight, paddingBottom: 40 }}
         onScroll={onScroll}
         scrollEventThrottle={16}
         refreshControl={
@@ -463,41 +671,208 @@ export default function PumpHistory() {
             colors={[safeTheme.colors.primary]}
           />
         }
+        showsVerticalScrollIndicator={false}
       >
-        {/* ── HEADER ── */}
+        {/* ── CLEAN HEADER ── */}
         <View style={styles.header}>
           <Text style={[styles.title, { color: safeTheme.colors.text }]}>
-            Pump History
+            Equipment History
           </Text>
-          <Text
-            style={[styles.subtitle, { color: safeTheme.colors.textSecondary }]}
+          <Text style={[styles.subtitle, { color: safeTheme.colors.textSecondary }]}>
+            {selectedDeviceName ? `${selectedDeviceName} • ` : ""}Telemetry timeline
+          </Text>
+        </View>
+
+        {/* ── 4 EQUIPMENT SELECTOR PILLS ── */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.selectorRow}
+        >
+          {ACTUATORS.map((act) => {
+            const isSelected = act.id === selectedActuatorId;
+            const actOn = Boolean(actuatorStatus?.[act.key]);
+            const ActIcon = act.svgIcon;
+
+            return (
+              <TouchableOpacity
+                key={act.id}
+                style={[
+                  styles.selectorChip,
+                  {
+                    backgroundColor: isSelected ? `${act.accentColor}18` : cardBg,
+                    borderColor: isSelected ? act.accentColor : borderC,
+                  },
+                ]}
+                onPress={() => setSelectedActuatorId(act.id)}
+                activeOpacity={0.7}
+              >
+                <View style={styles.selectorChipIcon}>
+                  {ActIcon ? (
+                    <ActIcon
+                      active={actOn}
+                      size={18}
+                      color={isSelected ? act.accentColor : safeTheme.colors.textSecondary}
+                    />
+                  ) : (
+                    <Ionicons
+                      name={act.icon}
+                      size={16}
+                      color={isSelected ? act.accentColor : safeTheme.colors.textSecondary}
+                    />
+                  )}
+                </View>
+                <Text
+                  style={[
+                    styles.selectorChipText,
+                    {
+                      color: isSelected ? act.accentColor : safeTheme.colors.text,
+                      fontWeight: isSelected ? "700" : "500",
+                    },
+                  ]}
+                >
+                  {act.shortName}
+                </Text>
+                <View
+                  style={[
+                    styles.selectorChipDot,
+                    { backgroundColor: actOn ? act.accentColor : "#BDBDBD" },
+                  ]}
+                />
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {/* ── TOP EQUIPMENT CARD ── */}
+        <View style={styles.cardContainer}>
+          <Animated.View
+            style={[
+              styles.card,
+              {
+                backgroundColor: cardBg,
+                borderColor: isCurrentOn ? `${currentActuator.accentColor}55` : borderC,
+                borderWidth: isCurrentOn ? 1.5 : 1,
+                transform: [{ scale: pulseAnim }],
+              },
+            ]}
           >
-            {RANGE_LABELS[timeRange]}
-          </Text>
+            <TouchableOpacity
+              style={styles.cardMain}
+              activeOpacity={isPump ? 0.75 : 1}
+              onPress={isPump ? () => handleToggle(currentActuator, !isCurrentOn) : undefined}
+              disabled={!isPump || isToggling}
+            >
+              <View
+                style={[
+                  styles.iconCircle,
+                  {
+                    backgroundColor: `${statusColor}14`,
+                  },
+                ]}
+              >
+                {SvgIcon ? (
+                  <SvgIcon
+                    active={isCurrentOn}
+                    size={34}
+                    color={currentActuator.accentColor}
+                    status="normal"
+                  />
+                ) : (
+                  <Ionicons
+                    name={isCurrentOn ? currentActuator.icon : `${currentActuator.icon}-outline`}
+                    size={24}
+                    color={statusColor}
+                  />
+                )}
+              </View>
+
+              <View style={styles.cardInfo}>
+                <Text style={[styles.cardName, { color: safeTheme.colors.text }]}>
+                  {currentActuator.displayName}
+                </Text>
+                <Text style={[styles.cardDesc, { color: safeTheme.colors.textSecondary }]}>
+                  {currentActuator.description}
+                </Text>
+
+                <View style={styles.cardMeta}>
+                  <View style={[styles.statusChip, { backgroundColor: `${statusColor}16` }]}>
+                    <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+                    <Text style={[styles.statusText, { color: statusColor }]}>
+                      {isToggling
+                        ? "Sending..."
+                        : isCurrentOn
+                        ? currentActuator.activeVerb
+                        : currentActuator.inactiveVerb}
+                    </Text>
+                  </View>
+
+                  {(toggleTimes[currentActuator.id] || displayTableData[0]?.time) && (
+                    <Text style={[styles.timeText, { color: safeTheme.colors.textSecondary }]}>
+                      {toggleTimes[currentActuator.id] ||
+                        (displayTableData[0]?.time ? formatTime(displayTableData[0].time).split(", ")[1] : "")}
+                    </Text>
+                  )}
+                </View>
+              </View>
+
+              {/* Only show switch for PUMPS, NOT for valves! */}
+              <View style={styles.cardRight} pointerEvents="box-none">
+                {isPump ? (
+                  <Switch
+                    value={isCurrentOn}
+                    onValueChange={(nextValue) => handleToggle(currentActuator, nextValue)}
+                    trackColor={{ false: "#E0E0E0", true: `${currentActuator.accentColor}60` }}
+                    thumbColor={isToggling ? "#BDBDBD" : isCurrentOn ? currentActuator.accentColor : "#FAFAFA"}
+                    disabled={deviceLocked || isToggling}
+                    style={styles.largeSwitch}
+                  />
+                ) : (
+                  <View
+                    style={[
+                      styles.valveStateBadge,
+                      {
+                        backgroundColor: `${statusColor}16`,
+                        borderColor: `${statusColor}35`,
+                      },
+                    ]}
+                  >
+                    <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+                    <Text style={[styles.valveStateText, { color: statusColor }]}>
+                      {isCurrentOn ? currentActuator.activeLabel : currentActuator.inactiveLabel}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </TouchableOpacity>
+          </Animated.View>
         </View>
 
         {/* ── TIME RANGE FILTERS ── */}
         <View style={styles.timeRangeContainer}>
-          {["1d", "7d", "30d"].map((range) => (
+          {["1h", "1d", "7d", "30d"].map((range) => (
             <TouchableOpacity
               key={range}
               style={[
                 styles.timeRangeButton,
-                timeRange === range && {
-                  backgroundColor: safeTheme.colors.primary,
-                  borderColor: safeTheme.colors.primary,
-                },
+                timeRange === range
+                  ? {
+                      backgroundColor: currentActuator.accentColor,
+                      borderColor: currentActuator.accentColor,
+                    }
+                  : {
+                      backgroundColor: cardBg,
+                      borderColor: borderC,
+                    },
               ]}
               onPress={() => setTimeRange(range)}
+              activeOpacity={0.7}
             >
               <Text
                 style={[
                   styles.timeRangeText,
                   {
-                    color:
-                      timeRange === range
-                        ? "#FFF"
-                        : safeTheme.colors.textSecondary,
+                    color: timeRange === range ? "#FFF" : safeTheme.colors.textSecondary,
                   },
                 ]}
               >
@@ -507,576 +882,255 @@ export default function PumpHistory() {
           ))}
         </View>
 
-        {/* ── PUMP SELECTOR DROPDOWN ── */}
-        <View style={styles.pumpDropdownContainer}>
-          <TouchableOpacity
-            style={[
-              styles.pumpDropdownButton,
-              {
-                backgroundColor: safeTheme.colors.surfaceVariant,
-                borderColor: "rgba(0,0,0,0.08)",
-              },
-            ]}
-            onPress={() => setIsPumpDropdownOpen(!isPumpDropdownOpen)}
-          >
-            <Ionicons
-              name={getPumpIcon(selectedPump)}
-              size={16}
-              color={
-                selectedPump === "water"
-                  ? "#2196F3"
-                  : selectedPump === "nutrient"
-                    ? "#4CAF50"
-                    : safeTheme.colors.primary
-              }
-            />
-            <Text
-              style={[
-                styles.pumpDropdownText,
-                { color: safeTheme.colors.text },
-              ]}
-            >
-              {selectedPump === "water"
-                ? "Water"
-                : selectedPump === "nutrient"
-                  ? "Nutrient"
-                  : "Both"}
-            </Text>
-            <Ionicons
-              name={isPumpDropdownOpen ? "chevron-up" : "chevron-down"}
-              size={16}
-              color={safeTheme.colors.textSecondary}
-            />
-          </TouchableOpacity>
-
-          {isPumpDropdownOpen && (
-            <View
-              style={[
-                styles.pumpDropdownMenu,
-                {
-                  backgroundColor:
-                    safeTheme.colors.surface || safeTheme.colors.background,
-                  borderColor: "rgba(0,0,0,0.1)",
-                },
-              ]}
-            >
-              {["water", "nutrient", "both"].map((pump) => (
-                <TouchableOpacity
-                  key={pump}
-                  style={[
-                    styles.pumpDropdownItem,
-                    selectedPump === pump && {
-                      backgroundColor:
-                        pump === "water"
-                          ? "#2196F310"
-                          : pump === "nutrient"
-                            ? "#4CAF5010"
-                            : safeTheme.colors.primary + "10",
-                    },
-                  ]}
-                  onPress={() => {
-                    setSelectedPump(pump);
-                    setIsPumpDropdownOpen(false);
-                  }}
-                >
-                  <Ionicons
-                    name={getPumpIcon(pump)}
-                    size={16}
-                    color={
-                      pump === "water"
-                        ? "#2196F3"
-                        : pump === "nutrient"
-                          ? "#4CAF50"
-                          : safeTheme.colors.primary
-                    }
-                  />
-                  <Text
-                    style={[
-                      styles.pumpDropdownItemText,
-                      { color: safeTheme.colors.text },
-                    ]}
-                  >
-                    {pump === "water"
-                      ? "Water"
-                      : pump === "nutrient"
-                        ? "Nutrient"
-                        : "Both"}
-                  </Text>
-                  {selectedPump === pump && (
-                    <Ionicons
-                      name="checkmark-circle"
-                      size={18}
-                      color={
-                        pump === "water"
-                          ? "#2196F3"
-                          : pump === "nutrient"
-                            ? "#4CAF50"
-                            : safeTheme.colors.primary
-                      }
-                    />
-                  )}
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-        </View>
-
-        {/* ── TAB SWITCHER ── */}
+        {/* ── VIEW SWITCHER TABS (TABLE VS GRAPH) ── */}
         <View style={styles.tabSwitcherContainer}>
-          <View
-            style={[
-              styles.tabSwitcher,
-              { backgroundColor: safeTheme.colors.surfaceVariant },
-            ]}
-          >
+          <View style={[styles.tabSwitcher, { backgroundColor: safeTheme.colors.surfaceVariant }]}>
             <TouchableOpacity
               style={[
                 styles.tabButton,
-                activeTab === "table" && {
-                  backgroundColor: safeTheme.colors.surface,
-                },
+                activeTab === "table" && { backgroundColor: safeTheme.colors.surface },
               ]}
               onPress={() => setActiveTab("table")}
+              activeOpacity={0.8}
             >
               <Ionicons
                 name="list-outline"
                 size={16}
-                color={
-                  activeTab === "table"
-                    ? safeTheme.colors.primary
-                    : safeTheme.colors.textSecondary
-                }
+                color={activeTab === "table" ? currentActuator.accentColor : safeTheme.colors.textSecondary}
               />
               <Text
                 style={[
                   styles.tabButtonText,
                   {
-                    color:
-                      activeTab === "table"
-                        ? safeTheme.colors.primary
-                        : safeTheme.colors.textSecondary,
+                    color: activeTab === "table" ? currentActuator.accentColor : safeTheme.colors.textSecondary,
                     fontWeight: activeTab === "table" ? "700" : "500",
                   },
                 ]}
               >
-                Table
+                Event Log Table
               </Text>
             </TouchableOpacity>
+
             <TouchableOpacity
               style={[
                 styles.tabButton,
-                activeTab === "graph" && {
-                  backgroundColor: safeTheme.colors.surface,
-                },
+                activeTab === "graph" && { backgroundColor: safeTheme.colors.surface },
               ]}
               onPress={() => setActiveTab("graph")}
+              activeOpacity={0.8}
             >
               <Ionicons
                 name="trending-up-outline"
                 size={16}
-                color={
-                  activeTab === "graph"
-                    ? safeTheme.colors.primary
-                    : safeTheme.colors.textSecondary
-                }
+                color={activeTab === "graph" ? currentActuator.accentColor : safeTheme.colors.textSecondary}
               />
               <Text
                 style={[
                   styles.tabButtonText,
                   {
-                    color:
-                      activeTab === "graph"
-                        ? safeTheme.colors.primary
-                        : safeTheme.colors.textSecondary,
+                    color: activeTab === "graph" ? currentActuator.accentColor : safeTheme.colors.textSecondary,
                     fontWeight: activeTab === "graph" ? "700" : "500",
                   },
                 ]}
               >
-                Graph
+                Visual Waveform
               </Text>
             </TouchableOpacity>
           </View>
         </View>
 
-        {/* ── CONTENT ── */}
-        <View style={styles.contentCard}>
+        {/* ── MAIN CONTENT CARD (TABLE OR GRAPH) ── */}
+        <View style={[styles.contentCard, { backgroundColor: cardBg, borderColor: borderC }]}>
           {activeTab === "table" ? (
             isTableLoading ? (
               <View style={styles.placeholder}>
-                <ActivityIndicator
-                  size="large"
-                  color={safeTheme.colors.primary}
-                />
-                <Text
-                  style={[
-                    styles.placeholderText,
-                    { color: safeTheme.colors.textSecondary },
-                  ]}
-                >
-                  Loading table…
+                <ActivityIndicator size="large" color={currentActuator.accentColor} />
+                <Text style={[styles.placeholderText, { color: safeTheme.colors.textSecondary }]}>
+                  Loading telemetry records…
                 </Text>
               </View>
             ) : pageData.length > 0 ? (
               <>
                 <View style={styles.tableHeader}>
                   <TouchableOpacity
-                    style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 2 }}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 2 }}
                     onPress={toggleTableSortOrder}
                     activeOpacity={0.7}
                   >
-                    <Text
-                      style={[
-                        styles.tableHeaderCell,
-                        { color: safeTheme.colors.textSecondary, flex: 0 },
-                      ]}
-                    >
-                      Date &amp; Time
+                    <Text style={[styles.tableHeaderCell, { color: safeTheme.colors.textSecondary, flex: 0 }]}>
+                      Timestamp
                     </Text>
                     <Ionicons
                       name={tableSortOrder === "desc" ? "arrow-down" : "arrow-up"}
                       size={12}
-                      color={safeTheme.colors.primary}
+                      color={currentActuator.accentColor}
                     />
                     <View
                       style={{
-                        backgroundColor: `${safeTheme.colors.primary}18`,
-                        paddingHorizontal: 5,
+                        backgroundColor: `${currentActuator.accentColor}18`,
+                        paddingHorizontal: 6,
                         paddingVertical: 1,
                         borderRadius: 4,
                       }}
                     >
-                      <Text style={{ fontSize: 9, color: safeTheme.colors.primary, fontWeight: "700" }}>
+                      <Text style={{ fontSize: 9, color: currentActuator.accentColor, fontWeight: "700" }}>
                         {tableSortOrder === "desc" ? "Latest" : "Oldest"}
                       </Text>
                     </View>
                   </TouchableOpacity>
-                  {selectedPump === "water" || selectedPump === "both" ? (
-                    <Text
-                      style={[
-                        styles.tableHeaderCell,
-                        styles.tableHeaderCellRight,
-                        { color: safeTheme.colors.textSecondary },
-                      ]}
-                    >
-                      Water Pump
-                    </Text>
-                  ) : null}
-                  {selectedPump === "nutrient" || selectedPump === "both" ? (
-                    <Text
-                      style={[
-                        styles.tableHeaderCell,
-                        styles.tableHeaderCellRight,
-                        { color: safeTheme.colors.textSecondary },
-                      ]}
-                    >
-                      Nutrient Pump
-                    </Text>
-                  ) : null}
-                </View>
-                {pageData.map((event, idx) => (
-                  <View
-                    key={event.id}
+
+                  <Text
                     style={[
-                      styles.tableRow,
-                      idx % 2 === 1 && styles.tableRowStriped,
+                      styles.tableHeaderCell,
+                      styles.tableHeaderCellRight,
+                      { color: safeTheme.colors.textSecondary },
                     ]}
                   >
-                    <Text
+                    State & Source
+                  </Text>
+                </View>
+
+                {pageData.map((event, idx) => {
+                  const isAct = Boolean(event[currentActuator.eventKey]);
+                  const rowLabel = isAct ? currentActuator.activeLabel : currentActuator.inactiveLabel;
+                  const rowColor = isAct ? currentActuator.accentColor : "#757575";
+
+                  return (
+                    <View
+                      key={event.id || `${event.time}-${idx}`}
                       style={[
-                        styles.tableCell,
-                        { color: safeTheme.colors.text },
+                        styles.tableRow,
+                        idx % 2 === 1 && { backgroundColor: `${currentActuator.accentColor}05` },
                       ]}
-                      numberOfLines={2}
                     >
-                      {formatTime(event.time)}
-                    </Text>
-                    {selectedPump === "water" || selectedPump === "both" ? (
+                      <View style={{ flex: 2 }}>
+                        <Text style={[styles.tableCell, { color: safeTheme.colors.text }]} numberOfLines={1}>
+                          {formatTime(event.time)}
+                        </Text>
+                        <Text style={[styles.tableSubCell, { color: safeTheme.colors.textSecondary }]}>
+                          {event.source || "Telemetry Log"}
+                        </Text>
+                      </View>
+
                       <View style={styles.tableValueCell}>
                         <View
                           style={[
-                            styles.statusDot,
+                            styles.statePill,
                             {
-                              backgroundColor: getStatusColor(event.waterPump),
+                              backgroundColor: `${rowColor}16`,
+                              borderColor: `${rowColor}30`,
                             },
                           ]}
-                        />
-                        <Text
-                          style={{
-                            color: getStatusColor(event.waterPump),
-                            fontSize: 13,
-                            fontWeight: "600",
-                          }}
                         >
-                          {getStatusLabel(event.waterPump)}
-                        </Text>
+                          <View style={[styles.statusDot, { backgroundColor: rowColor }]} />
+                          <Text style={[styles.statePillText, { color: rowColor }]}>
+                            {rowLabel}
+                          </Text>
+                        </View>
                       </View>
-                    ) : null}
-                    {selectedPump === "nutrient" || selectedPump === "both" ? (
-                      <View style={styles.tableValueCell}>
-                        <View
-                          style={[
-                            styles.statusDot,
-                            {
-                              backgroundColor: getStatusColor(
-                                event.nutrientPump,
-                              ),
-                            },
-                          ]}
-                        />
-                        <Text
-                          style={{
-                            color: getStatusColor(event.nutrientPump),
-                            fontSize: 13,
-                            fontWeight: "600",
-                          }}
-                        >
-                          {getStatusLabel(event.nutrientPump)}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-                ))}
+                    </View>
+                  );
+                })}
+
                 {/* ── PAGINATION ── */}
-                <View style={styles.paginationFooter}>
+                <View style={[styles.paginationFooter, { borderTopColor: borderC }]}>
                   <TouchableOpacity
-                    style={[
-                      styles.pageButton,
-                      safePage <= 1 && { opacity: 0.4 },
-                    ]}
+                    style={[styles.pageButton, safePage <= 1 && { opacity: 0.35 }]}
                     disabled={safePage <= 1}
                     onPress={() => setCurrentPage(safePage - 1)}
                   >
-                    <Ionicons
-                      name="chevron-back"
-                      size={16}
-                      color={safeTheme.colors.primary}
-                    />
-                    <Text
-                      style={[
-                        styles.pageButtonText,
-                        { color: safeTheme.colors.primary },
-                      ]}
-                    >
+                    <Ionicons name="chevron-back" size={16} color={currentActuator.accentColor} />
+                    <Text style={[styles.pageButtonText, { color: currentActuator.accentColor }]}>
                       Prev
                     </Text>
                   </TouchableOpacity>
+
                   <View style={styles.pageInfo}>
-                    <Text
-                      style={[
-                        styles.pageInfoText,
-                        { color: safeTheme.colors.text },
-                      ]}
-                    >
+                    <Text style={[styles.pageInfoText, { color: safeTheme.colors.text }]}>
                       Page {safePage} of {totalPages}
                     </Text>
-                    <Text
-                      style={[
-                        styles.pageInfoSub,
-                        { color: safeTheme.colors.textSecondary },
-                      ]}
-                    >
-                      {tableTotal > 0
-                        ? `${startIndex}-${endIndex} of ${tableTotal}`
-                        : "No records"}
+                    <Text style={[styles.pageInfoSub, { color: safeTheme.colors.textSecondary }]}>
+                      {tableTotal > 0 ? `${startIndex}-${endIndex} of ${tableTotal} logs` : "No records"}
                     </Text>
                   </View>
+
                   <TouchableOpacity
-                    style={[
-                      styles.pageButton,
-                      safePage >= totalPages && { opacity: 0.4 },
-                    ]}
+                    style={[styles.pageButton, safePage >= totalPages && { opacity: 0.35 }]}
                     disabled={safePage >= totalPages}
                     onPress={() => setCurrentPage(safePage + 1)}
                   >
-                    <Text
-                      style={[
-                        styles.pageButtonText,
-                        { color: safeTheme.colors.primary },
-                      ]}
-                    >
+                    <Text style={[styles.pageButtonText, { color: currentActuator.accentColor }]}>
                       Next
                     </Text>
-                    <Ionicons
-                      name="chevron-forward"
-                      size={16}
-                      color={safeTheme.colors.primary}
-                    />
+                    <Ionicons name="chevron-forward" size={16} color={currentActuator.accentColor} />
                   </TouchableOpacity>
                 </View>
               </>
             ) : (
               <View style={styles.placeholder}>
-                <Ionicons
-                  name="water-outline"
-                  size={48}
-                  color={safeTheme.colors.textSecondary}
-                />
-                <Text
-                  style={[
-                    styles.placeholderText,
-                    { color: safeTheme.colors.textSecondary },
-                  ]}
-                >
-                  No pump history data
+                <Ionicons name="water-outline" size={44} color={safeTheme.colors.textSecondary} />
+                <Text style={[styles.placeholderText, { color: safeTheme.colors.textSecondary }]}>
+                  No history events recorded for {currentActuator.displayName}
                 </Text>
               </View>
             )
-          ) : // ── GRAPH TAB ──
-            isGraphLoading ? (
-              <View style={styles.placeholder}>
-                <ActivityIndicator
-                  size="large"
-                  color={safeTheme.colors.primary}
-                />
-                <Text
-                  style={[
-                    styles.placeholderText,
-                    { color: safeTheme.colors.textSecondary },
-                  ]}
-                >
-                  Loading graph…
-                </Text>
-              </View>
-            ) : graphData.length > 0 ? (
-              <View style={styles.graphWrapper}>
-                <View style={styles.graphSummaryRow}>
-                  <View style={styles.graphSummaryLeft}>
-                    <Text
-                      style={[
-                        styles.graphSummary,
-                        { color: safeTheme.colors.textSecondary },
-                      ]}
-                    >
-                      {graphData.length} points ·{" "}
-                      {selectedPump === "both"
-                        ? "Water + Nutrient"
-                        : selectedPump === "water"
-                          ? "Water Pump"
-                          : "Nutrient Pump"}
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => setIsZoomed(true)}
-                    style={[
-                      styles.zoomButton,
-                      { backgroundColor: safeTheme.colors.primary + "15" },
-                    ]}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  >
-                    <Ionicons
-                      name="expand-outline"
-                      size={18}
-                      color={safeTheme.colors.primary}
-                    />
-                    <Text
-                      style={[
-                        styles.zoomButtonText,
-                        { color: safeTheme.colors.primary },
-                      ]}
-                    >
-                      Full
-                    </Text>
-                  </TouchableOpacity>
+          ) : isGraphLoading ? (
+            <View style={styles.placeholder}>
+              <ActivityIndicator size="large" color={currentActuator.accentColor} />
+              <Text style={[styles.placeholderText, { color: safeTheme.colors.textSecondary }]}>
+                Rendering waveform graph…
+              </Text>
+            </View>
+          ) : graphData.length > 0 ? (
+            <View style={styles.graphWrapper}>
+              <View style={styles.graphSummaryRow}>
+                <View style={styles.graphSummaryLeft}>
+                  <Text style={[styles.graphSummary, { color: safeTheme.colors.textSecondary }]}>
+                    {graphData.length} data points · {currentActuator.displayName}
+                  </Text>
                 </View>
 
-                {/* ── Legend ── */}
-                <View style={styles.legendContainer}>
-                  {selectedPump === "water" || selectedPump === "both" ? (
-                    <View style={styles.legendItem}>
-                      <View
-                        style={[styles.legendDot, { backgroundColor: "#2196F3" }]}
-                      />
-                      <Text
-                        style={[
-                          styles.legendText,
-                          { color: safeTheme.colors.textSecondary },
-                        ]}
-                      >
-                        Water
-                      </Text>
-                    </View>
-                  ) : null}
-                  {selectedPump === "nutrient" || selectedPump === "both" ? (
-                    <View style={styles.legendItem}>
-                      <View
-                        style={[styles.legendDot, { backgroundColor: "#4CAF50" }]}
-                      />
-                      <Text
-                        style={[
-                          styles.legendText,
-                          { color: safeTheme.colors.textSecondary },
-                        ]}
-                      >
-                        Nutrient
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                <View style={styles.chartArea}>
-                  <LineChart
-                    data={graphData}
-                    color={
-                      selectedPump === "water"
-                        ? "#2196F3"
-                        : selectedPump === "nutrient"
-                          ? "#4CAF50"
-                          : safeTheme.colors.primary
-                    }
-                    unit=""
-                    width={width - 34}
-                    height={245}
-                    labelColor={safeTheme.colors.textSecondary}
-                    xTitle="Time"
-                    yTitle={selectedPump === "both" ? "State" : "Pump"}
-                    onPointPress={setSelectedPoint}
-                    selectedPoint={selectedPoint}
-                  />
-                </View>
-              </View>
-            ) : (
-              <View style={styles.placeholder}>
-                <Ionicons
-                  name="analytics-outline"
-                  size={48}
-                  color={safeTheme.colors.textSecondary}
-                />
-                <Text
-                  style={[
-                    styles.placeholderText,
-                    { color: safeTheme.colors.textSecondary },
-                  ]}
+                <TouchableOpacity
+                  onPress={() => setIsZoomed(true)}
+                  style={[styles.zoomButton, { backgroundColor: `${currentActuator.accentColor}18` }]}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  No pump data for graph
-                </Text>
+                  <Ionicons name="expand-outline" size={15} color={currentActuator.accentColor} />
+                  <Text style={[styles.zoomButtonText, { color: currentActuator.accentColor }]}>
+                    Full View
+                  </Text>
+                </TouchableOpacity>
               </View>
-            )}
+
+              <View style={styles.chartArea}>
+                <LineChart
+                  data={graphData}
+                  color={currentActuator.accentColor}
+                  unit=""
+                  width={width - 44}
+                  height={240}
+                  labelColor={safeTheme.colors.textSecondary}
+                  xTitle="Time"
+                  yTitle="State"
+                  onPointPress={setSelectedPoint}
+                  selectedPoint={selectedPoint}
+                />
+              </View>
+            </View>
+          ) : (
+            <View style={styles.placeholder}>
+              <Ionicons name="analytics-outline" size={44} color={safeTheme.colors.textSecondary} />
+              <Text style={[styles.placeholderText, { color: safeTheme.colors.textSecondary }]}>
+                No waveform data available for {currentActuator.displayName}
+              </Text>
+            </View>
+          )}
         </View>
 
-
-        {/* ── LIVE PUMP · LAST 10 MIN ── */}
-        <LiveChartCard
-          title="Pump · Live"
-          subtitle={`${selectedPump === "water" ? "Water" : selectedPump === "nutrient" ? "Nutrient" : "Both"} pump — last 10 min of MQTT data`}
-          color={
-            selectedPump === "water"
-              ? "#2196F3"
-              : selectedPump === "nutrient"
-                ? "#4CAF50"
-                : safeTheme.colors.primary
-          }
-          unit=""
-          points={livePumpPoints}
-          stats={livePumpStats}
-          themeColors={safeTheme.colors}
-        />
-
-        {/* ── ERROR DISPLAY ── */}
+        {/* ── ERROR NOTICE ── */}
         {error && (
           <View style={styles.errorContainer}>
-            <Text style={[styles.errorText, { color: "#F44336" }]}>
-              {error}
-            </Text>
+            <Text style={[styles.errorText, { color: "#F44336" }]}>{error}</Text>
             <TouchableOpacity onPress={fetchAllData} style={styles.retryButton}>
               <Text style={styles.retryText}>Retry</Text>
             </TouchableOpacity>
@@ -1084,7 +1138,7 @@ export default function PumpHistory() {
         )}
       </ScrollView>
 
-      {/* ─── FULLSCREEN ZOOM MODAL ─── */}
+      {/* ── FULLSCREEN ZOOMABLE CHART MODAL ── */}
       <Modal
         visible={isZoomed}
         animationType="slide"
@@ -1092,119 +1146,54 @@ export default function PumpHistory() {
         onRequestClose={() => setIsZoomed(false)}
       >
         <StatusBar hidden />
-        <View
-          style={[
-            styles.zoomContainer,
-            { backgroundColor: safeTheme.colors.background },
-          ]}
-        >
-          {/* Zoom Header */}
+        <View style={[styles.zoomContainer, { backgroundColor: safeTheme.colors.background }]}>
           <View style={styles.zoomHeader}>
             <View style={styles.zoomHeaderLeft}>
-              <Text
-                style={[styles.zoomTitle, { color: safeTheme.colors.text }]}
-              >
-                Pump History
+              <Text style={[styles.zoomTitle, { color: safeTheme.colors.text }]}>
+                {currentActuator.displayName} Timeline
               </Text>
-              <Text
-                style={[
-                  styles.zoomSubtitle,
-                  { color: safeTheme.colors.textSecondary },
-                ]}
-              >
-                {RANGE_LABELS[timeRange]} · {graphData.length} points
+              <Text style={[styles.zoomSubtitle, { color: safeTheme.colors.textSecondary }]}>
+                {RANGE_LABELS[timeRange]} · {graphData.length} records
               </Text>
             </View>
             <TouchableOpacity
               onPress={() => setIsZoomed(false)}
-              style={[
-                styles.zoomCloseButton,
-                { backgroundColor: safeTheme.colors.surface },
-              ]}
+              style={[styles.zoomCloseButton, { backgroundColor: safeTheme.colors.surface }]}
               hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
             >
-              <Ionicons
-                name="contract-outline"
-                size={22}
-                color={safeTheme.colors.primary}
-              />
+              <Ionicons name="contract-outline" size={22} color={currentActuator.accentColor} />
             </TouchableOpacity>
           </View>
 
-          {/* Zoom Stats */}
-          <View
-            style={[
-              styles.zoomStatsRow,
-              { backgroundColor: safeTheme.colors.surface },
-            ]}
-          >
+          <View style={[styles.zoomStatsRow, { backgroundColor: safeTheme.colors.surface }]}>
             <View style={styles.zoomStat}>
-              <Text
-                style={[
-                  styles.zoomStatLabel,
-                  { color: safeTheme.colors.textSecondary },
-                ]}
-              >
-                Pump
+              <Text style={[styles.zoomStatLabel, { color: safeTheme.colors.textSecondary }]}>
+                Equipment
               </Text>
-              <Text
-                style={[styles.zoomStatValue, { color: safeTheme.colors.text }]}
-              >
-                {selectedPump === "water"
-                  ? "Water"
-                  : selectedPump === "nutrient"
-                    ? "Nutrient"
-                    : "Both"}
+              <Text style={[styles.zoomStatValue, { color: safeTheme.colors.text }]}>
+                {currentActuator.displayName}
               </Text>
             </View>
-            <View
-              style={[
-                styles.zoomStatDivider,
-                { backgroundColor: safeTheme.colors.border },
-              ]}
-            />
+            <View style={[styles.zoomStatDivider, { backgroundColor: safeTheme.colors.border }]} />
             <View style={styles.zoomStat}>
-              <Text
-                style={[
-                  styles.zoomStatLabel,
-                  { color: safeTheme.colors.textSecondary },
-                ]}
-              >
+              <Text style={[styles.zoomStatLabel, { color: safeTheme.colors.textSecondary }]}>
                 Points
               </Text>
-              <Text
-                style={[
-                  styles.zoomStatValue,
-                  { color: safeTheme.colors.primary },
-                ]}
-              >
+              <Text style={[styles.zoomStatValue, { color: currentActuator.accentColor }]}>
                 {graphData.length}
               </Text>
             </View>
-            <View
-              style={[
-                styles.zoomStatDivider,
-                { backgroundColor: safeTheme.colors.border },
-              ]}
-            />
+            <View style={[styles.zoomStatDivider, { backgroundColor: safeTheme.colors.border }]} />
             <View style={styles.zoomStat}>
-              <Text
-                style={[
-                  styles.zoomStatLabel,
-                  { color: safeTheme.colors.textSecondary },
-                ]}
-              >
+              <Text style={[styles.zoomStatLabel, { color: safeTheme.colors.textSecondary }]}>
                 Range
               </Text>
-              <Text
-                style={[styles.zoomStatValue, { color: safeTheme.colors.text }]}
-              >
+              <Text style={[styles.zoomStatValue, { color: safeTheme.colors.text }]}>
                 {RANGE_LABELS[timeRange]}
               </Text>
             </View>
           </View>
 
-          {/* Fullscreen Chart */}
           <View style={styles.zoomChartWrapper}>
             <ZoomableChart
               chartWidth={ZOOM_CHART_WIDTH}
@@ -1213,13 +1202,7 @@ export default function PumpHistory() {
             >
               <LineChart
                 data={graphData}
-                color={
-                  selectedPump === "water"
-                    ? "#2196F3"
-                    : selectedPump === "nutrient"
-                      ? "#4CAF50"
-                      : safeTheme.colors.primary
-                }
+                color={currentActuator.accentColor}
                 unit=""
                 width={ZOOM_CHART_WIDTH}
                 height={ZOOM_CHART_HEIGHT}
@@ -1234,16 +1217,12 @@ export default function PumpHistory() {
             </ZoomableChart>
           </View>
 
-          {/* Zoom out button */}
           <TouchableOpacity
             onPress={() => setIsZoomed(false)}
-            style={[
-              styles.zoomOutButton,
-              { backgroundColor: safeTheme.colors.primary },
-            ]}
+            style={[styles.zoomOutButton, { backgroundColor: currentActuator.accentColor }]}
           >
             <Ionicons name="contract-outline" size={18} color="#FFF" />
-            <Text style={styles.zoomOutButtonText}>Zoom Out</Text>
+            <Text style={styles.zoomOutButtonText}>Close Full View</Text>
           </TouchableOpacity>
         </View>
       </Modal>
@@ -1253,30 +1232,92 @@ export default function PumpHistory() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  header: { padding: 20, paddingBottom: 8 },
-  title: { fontSize: 28, fontWeight: "700", marginBottom: 4 },
-  subtitle: { fontSize: 14 },
+  header: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 },
+  title: { fontSize: 24, fontWeight: "700", marginBottom: 3 },
+  subtitle: { fontSize: 13 },
 
-  // ✅ Added error styles
-  errorContainer: {
-    marginHorizontal: 16,
-    marginBottom: 12,
-    padding: 12,
-    backgroundColor: "#FFEBEE",
-    borderRadius: 8,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  errorText: { fontSize: 14, flex: 1 },
-  retryButton: {
+  // Selector Row
+  selectorRow: {
     paddingHorizontal: 16,
     paddingVertical: 6,
-    backgroundColor: "#F44336",
-    borderRadius: 4,
+    gap: 8,
+    flexDirection: "row",
+    alignItems: "center",
   },
-  retryText: { color: "#FFF", fontWeight: "600" },
+  selectorChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+    borderWidth: 1.5,
+    gap: 6,
+  },
+  selectorChipIcon: { justifyContent: "center", alignItems: "center" },
+  selectorChipText: { fontSize: 13 },
+  selectorChipDot: { width: 7, height: 7, borderRadius: 3.5 },
 
+  // Card
+  cardContainer: {
+    paddingHorizontal: 16,
+    marginTop: 8,
+    marginBottom: 14,
+  },
+  card: {
+    borderRadius: 16,
+    overflow: "hidden",
+    elevation: 2,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1.5 },
+    shadowOpacity: 0.06,
+    shadowRadius: 5,
+  },
+  cardMain: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 16,
+    gap: 14,
+  },
+  iconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  cardInfo: { flex: 1 },
+  cardName: { fontSize: 17, fontWeight: "700" },
+  cardDesc: { fontSize: 12, marginTop: 2, marginBottom: 8 },
+  cardMeta: { flexDirection: "row", alignItems: "center", gap: 10 },
+  statusChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    gap: 5,
+  },
+  statusDot: { width: 7, height: 7, borderRadius: 3.5 },
+  statusText: { fontSize: 11, fontWeight: "700", letterSpacing: 0.3 },
+  timeText: { fontSize: 11 },
+  cardRight: { justifyContent: "center", alignItems: "center" },
+  largeSwitch: { transform: [{ scaleX: 1.05 }, { scaleY: 1.05 }] },
+  valveStateBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1.5,
+    gap: 6,
+  },
+  valveStateText: {
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 0.3,
+  },
+
+  // Time Range
   timeRangeContainer: {
     flexDirection: "row",
     justifyContent: "center",
@@ -1285,59 +1326,15 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   timeRangeButton: {
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 20,
-    borderWidth: 1.5,
-    borderColor: "rgba(0,0,0,0.08)",
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 8,
+    borderRadius: 18,
+    borderWidth: 1.2,
   },
   timeRangeText: { fontSize: 13, fontWeight: "600" },
 
-  pumpDropdownContainer: {
-    paddingHorizontal: 16,
-    marginBottom: 12,
-    zIndex: 100,
-  },
-  pumpDropdownButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1.5,
-  },
-  pumpDropdownText: {
-    flex: 1,
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  pumpDropdownMenu: {
-    marginTop: 4,
-    borderRadius: 12,
-    borderWidth: 1,
-    overflow: "hidden",
-    elevation: 5,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 8,
-  },
-  pumpDropdownItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "rgba(0,0,0,0.06)",
-  },
-  pumpDropdownItemText: {
-    flex: 1,
-    fontSize: 14,
-    fontWeight: "500",
-  },
-
+  // Tab Switcher
   tabSwitcherContainer: { paddingHorizontal: 16, marginBottom: 12 },
   tabSwitcher: {
     flexDirection: "row",
@@ -1349,35 +1346,33 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 10,
+    paddingVertical: 9,
     borderRadius: 10,
     gap: 6,
   },
-  tabButtonText: { fontSize: 14, fontWeight: "500" },
+  tabButtonText: { fontSize: 13 },
 
+  // Content Card
   contentCard: {
     marginHorizontal: 16,
     borderRadius: 16,
-    marginBottom: 20,
+    marginBottom: 16,
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: "rgba(0,0,0,0.06)",
-    minHeight: 200,
-    backgroundColor: "white",
+    minHeight: 220,
   },
 
   // Table
   tableHeader: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(0,0,0,0.04)",
+    backgroundColor: "rgba(0,0,0,0.03)",
     paddingVertical: 10,
     paddingHorizontal: 14,
     borderBottomWidth: 1,
-    borderBottomColor: "rgba(0,0,0,0.08)",
+    borderBottomColor: "rgba(0,0,0,0.06)",
   },
   tableHeaderCell: {
-    flex: 2,
     fontSize: 11,
     fontWeight: "700",
     textTransform: "uppercase",
@@ -1392,20 +1387,24 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: "rgba(0,0,0,0.06)",
   },
-  tableRowStriped: { backgroundColor: "rgba(76,175,80,0.04)" },
-  tableCell: { flex: 2, fontSize: 13 },
+  tableCell: { fontSize: 13, fontWeight: "600" },
+  tableSubCell: { fontSize: 10, marginTop: 2 },
   tableValueCell: {
     flex: 1,
     flexDirection: "row",
     justifyContent: "flex-end",
     alignItems: "center",
-    gap: 6,
   },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  statePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 5,
   },
+  statePillText: { fontSize: 12, fontWeight: "700" },
 
   paginationFooter: {
     flexDirection: "row",
@@ -1414,54 +1413,40 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 14,
     borderTopWidth: 1,
-    borderTopColor: "rgba(0,0,0,0.06)",
   },
   pageButton: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    paddingVertical: 8,
-    paddingHorizontal: 14,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
     borderRadius: 8,
   },
-  pageButtonText: { fontSize: 13, fontWeight: "600" },
+  pageButtonText: { fontSize: 13, fontWeight: "700" },
   pageInfo: { alignItems: "center" },
   pageInfoText: { fontSize: 13, fontWeight: "600" },
-  pageInfoSub: { fontSize: 11, marginTop: 2, opacity: 0.7 },
+  pageInfoSub: { fontSize: 11, marginTop: 1, opacity: 0.7 },
 
   // Graph
-  graphWrapper: { padding: 14, gap: 10, },
-  graphSummary: { fontSize: 12, fontWeight: "500", textAlign: "center" },
-  legendContainer: {
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 16,
-  },
-  legendItem: { flexDirection: "row", alignItems: "center", gap: 6 },
-  legendDot: { width: 10, height: 10, borderRadius: 5 },
-  legendText: { fontSize: 11, fontWeight: "600" },
-
-  graphWithAxis: {
-    flexDirection: "row",
-    alignItems: "stretch",
-    marginTop: 4,
-  },
-  yAxisContainer: {
-    justifyContent: "space-between",
-    paddingRight: 8,
-    paddingVertical: 12,
-    width: 50,
-  },
-  chartAndXAxis: { flex: 1, alignItems: "center" },
-  chartArea: { width: "100%" },
-  xAxisContainer: {
+  graphWrapper: { padding: 14, gap: 10 },
+  graphSummaryRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    width: "100%",
-    paddingHorizontal: 8,
-    marginTop: 4,
+    alignItems: "center",
+    marginBottom: 4,
   },
-  axisLabel: { fontSize: 10, fontWeight: "500" },
+  graphSummaryLeft: { flex: 1 },
+  graphSummary: { fontSize: 12, fontWeight: "600" },
+  zoomButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+  },
+  zoomButtonText: { fontSize: 12, fontWeight: "700" },
+  chartArea: { width: "100%", alignItems: "center" },
 
   placeholder: {
     justifyContent: "center",
@@ -1470,25 +1455,30 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 8,
   },
-  placeholderText: { fontSize: 15, fontWeight: "500" },
+  placeholderText: { fontSize: 14, fontWeight: "500", textAlign: "center" },
 
-  graphSummaryRow: {
+  // Error
+  errorContainer: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    marginBottom: 12,
+    padding: 12,
+    backgroundColor: "#FFEBEE",
+    borderRadius: 10,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 8,
   },
-  graphSummaryLeft: { flex: 1 },
-  zoomButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 10,
+  errorText: { fontSize: 13, flex: 1 },
+  retryButton: {
+    paddingHorizontal: 14,
     paddingVertical: 6,
-    borderRadius: 16,
+    backgroundColor: "#F44336",
+    borderRadius: 6,
   },
-  zoomButtonText: { fontSize: 12, fontWeight: "600" },
+  retryText: { color: "#FFF", fontWeight: "600", fontSize: 12 },
 
+  // Zoom Modal
   zoomContainer: { flex: 1, paddingTop: 40 },
   zoomHeader: {
     flexDirection: "row",
@@ -1517,7 +1507,7 @@ const styles = StyleSheet.create({
   },
   zoomStat: { flex: 1, alignItems: "center", gap: 4 },
   zoomStatLabel: { fontSize: 11, fontWeight: "500" },
-  zoomStatValue: { fontSize: 16, fontWeight: "700" },
+  zoomStatValue: { fontSize: 15, fontWeight: "700" },
   zoomStatDivider: { width: 1, height: 30, opacity: 0.3 },
   zoomChartWrapper: {
     flex: 1,

@@ -18,6 +18,7 @@ import { useMqtt } from '../../src/context/MqttContext';
 import { useScroll, useScrollReset } from '../../src/context/ScrollContext';
 import { CLEAN_TANK_PHASES, useTankSafety } from '../../src/context/TankSafetyContext';
 import { useTheme } from '../../src/context/ThemContext';
+import { useSystemMode } from '../../src/context/SystemModeContext';
 
 const { width } = Dimensions.get('window');
 
@@ -171,10 +172,18 @@ export default function CleanTankScreen() {
     selectedExternalKey,
     externalKey,
     getSelectedDeviceName,
+    getSelectedDeviceSensorData,
     isConnected,
     deviceOnlineStatus,
     deviceInitialLoadComplete,
   } = useMqtt();
+
+  const { isAutoMode, switchToManual } = useSystemMode();
+  const sensorData = React.useMemo(() => {
+    return getSelectedDeviceSensorData ? getSelectedDeviceSensorData() : null;
+  }, [getSelectedDeviceSensorData]);
+  const deviceStatusFlags = sensorData?.deviceStatusFlags;
+  const isAuto = Boolean(isAutoMode || deviceStatusFlags?.mode);
 
   const {
     cleanTankActive,
@@ -216,10 +225,30 @@ export default function CleanTankScreen() {
   const levelVal = currentLevel !== null && currentLevel !== undefined ? Math.round(currentLevel) : null;
 
   const handleOpenModal = () => {
-    if (!canPublish) {
+    if (!isDeviceOnline) {
       Alert.alert(
         'Device Offline',
         'Cannot start or stop clean tank cycle while device is offline. Please ensure connection is restored and try again.'
+      );
+      return;
+    }
+    if (isAuto && !cleanTankActive) {
+      Alert.alert(
+        '🤖 AUTO Mode Active',
+        'Clean tank automated cycle cannot be initiated while system is in AUTO mode.\n\nSwitch to MANUAL mode now?',
+        [
+          { text: 'No', style: 'cancel' },
+          {
+            text: 'Switch to Manual',
+            onPress: async () => {
+              try {
+                await switchToManual();
+              } catch (e) {
+                console.error('Failed to switch to manual:', e);
+              }
+            },
+          },
+        ]
       );
       return;
     }
@@ -318,6 +347,9 @@ export default function CleanTankScreen() {
       if (cleanTankPhase === CLEAN_TANK_PHASES.COMPLETED) {
         return { label: 'CYCLE FINISHED', color: '#4CAF50', bg: '#4CAF5015' };
       }
+      if (isAuto) {
+        return { label: 'AUTO MODE (LOCKED)', color: '#FF9800', bg: '#FF980018' };
+      }
       return { label: 'STANDBY READY', color: '#2E7D32', bg: '#2E7D3215' };
     }
     if (cleanTankPhase === CLEAN_TANK_PHASES.DRAINING) {
@@ -371,15 +403,25 @@ export default function CleanTankScreen() {
                 <View
                   style={[
                     styles.heroLiveDot,
-                    { backgroundColor: !canPublish ? '#FF5252' : cleanTankActive ? '#FFCA28' : '#69F0AE' },
+                    {
+                      backgroundColor: !isDeviceOnline
+                        ? '#FF5252'
+                        : isAuto && !cleanTankActive
+                        ? '#FFA726'
+                        : cleanTankActive
+                        ? '#FFCA28'
+                        : '#69F0AE',
+                    },
                   ]}
                 />
                 <Text style={styles.heroTagText}>
-                  {!canPublish
+                  {!isDeviceOnline
                     ? 'DEVICE OFFLINE • HYGIENE SYSTEM'
+                    : isAuto && !cleanTankActive
+                    ? 'AUTO MODE ACTIVE • MANUAL REQUIRED'
                     : cleanTankActive
-                      ? 'AUTO CLEAN IN PROGRESS'
-                      : 'RESERVOIR HYGIENE SYSTEM'}
+                    ? 'AUTO CLEAN IN PROGRESS'
+                    : 'RESERVOIR HYGIENE SYSTEM'}
                 </Text>
               </View>
               <Text style={styles.heroTitle}>Clean Tank Engine</Text>
@@ -624,12 +666,20 @@ export default function CleanTankScreen() {
         <TouchableOpacity
           style={[
             styles.actionButton,
-            { backgroundColor: !canPublish ? '#9E9E9E' : cleanTankActive ? '#D32F2F' : '#2E7D32' },
-            !canPublish && styles.actionButtonDisabled,
-            { opacity: isProcessing ? 0.7 : !canPublish ? 0.65 : 1 },
+            {
+              backgroundColor: !isDeviceOnline
+                ? '#9E9E9E'
+                : isAuto && !cleanTankActive
+                ? '#FFA726'
+                : cleanTankActive
+                ? '#D32F2F'
+                : '#2E7D32',
+            },
+            (!isDeviceOnline || (isAuto && !cleanTankActive)) && styles.actionButtonDisabled,
+            { opacity: isProcessing ? 0.7 : !isDeviceOnline ? 0.65 : 1 },
           ]}
           onPress={handleOpenModal}
-          disabled={!canPublish || isProcessing}
+          disabled={!isDeviceOnline || isProcessing}
           activeOpacity={0.85}
         >
           {isProcessing ? (
@@ -637,20 +687,30 @@ export default function CleanTankScreen() {
           ) : (
             <>
               <Ionicons
-                name={!canPublish ? 'lock-closed-outline' : cleanTankActive ? 'stop-circle-outline' : 'play-circle-outline'}
+                name={
+                  !isDeviceOnline
+                    ? 'lock-closed-outline'
+                    : isAuto && !cleanTankActive
+                    ? 'sync-outline'
+                    : cleanTankActive
+                    ? 'stop-circle-outline'
+                    : 'play-circle-outline'
+                }
                 size={22}
                 color="#FFFFFF"
               />
               <Text style={styles.actionButtonText}>
-                {!canPublish
+                {!isDeviceOnline
                   ? (!isConnected ? 'Offline — Reconnecting...' : 'Device Offline — Cannot Start Cycle')
+                  : isAuto && !cleanTankActive
+                  ? 'Auto Mode Active — Cycle Disabled'
                   : (cleanTankActive ? 'Stop Clean Tank Cycle' : 'Start Auto Clean Cycle')}
               </Text>
             </>
           )}
         </TouchableOpacity>
 
-        {!canPublish && (
+        {!isDeviceOnline ? (
           <View
             style={[
               styles.offlineNoticeCard,
@@ -670,7 +730,27 @@ export default function CleanTankScreen() {
               Device is offline. Clean tank automated cycle cannot be initiated until connection is restored.
             </Text>
           </View>
-        )}
+        ) : isAuto && !cleanTankActive ? (
+          <View
+            style={[
+              styles.offlineNoticeCard,
+              {
+                backgroundColor: theme.dark ? 'rgba(255, 167, 38, 0.12)' : '#FFF3E0',
+                borderColor: theme.dark ? 'rgba(255, 167, 38, 0.3)' : '#FFE0B2',
+              },
+            ]}
+          >
+            <Ionicons name="sync-outline" size={18} color="#FB8C00" />
+            <Text
+              style={[
+                styles.offlineNoticeText,
+                { color: theme.dark ? '#FFA726' : '#E65100' },
+              ]}
+            >
+              System is in AUTO mode. Clean tank automated cycle can only be initiated in MANUAL mode. Tap the button to switch to Manual.
+            </Text>
+          </View>
+        ) : null}
 
         <View style={{ height: 40 }} />
       </ScrollView>

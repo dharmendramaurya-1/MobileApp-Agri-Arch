@@ -26,6 +26,7 @@ const SENSOR_NAME_MAP = {
   phValue: "ph",
   waterLevel: "level",
   lightLevel: "lux",
+  ppfd: "ppfd",
   soilMoisture: "soil_moisture",
   deviceStatus: "DevStat",
   eventMask: "EventMask",

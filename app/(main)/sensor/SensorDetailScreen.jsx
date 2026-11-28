@@ -195,7 +195,16 @@ export default function SensorDetailScreen({
   const [isZoomed, setIsZoomed] = useState(false);
   const [selectedPoint, setSelectedPoint] = useState(null);
 
-  const liveValue = sensorData[config.dataKey];
+  let liveValue = sensorData[config.dataKey];
+  if ((liveValue === null || liveValue === undefined) && config.dataKey === "ppfd") {
+    if (sensorData?.lightLevel !== null && sensorData?.lightLevel !== undefined) {
+      const rawLux = Number(sensorData.lightLevel);
+      if (!isNaN(rawLux)) {
+        const calculated = rawLux / 60;
+        liveValue = calculated >= 10 ? Math.round(calculated) : Number(calculated.toFixed(1));
+      }
+    }
+  }
   const selectedDevId = getSelectedDeviceId();
   const selectedExtKey = getSelectedExternalKey();
 
@@ -204,7 +213,14 @@ export default function SensorDetailScreen({
     deviceKey: liveDeviceKey,
     enabled: !!liveDeviceKey,
     extractPoint: (parsed) => {
-      const v = parsed ? parsed[config.dataKey] : undefined;
+      let v = parsed ? parsed[config.dataKey] : undefined;
+      if ((v === undefined || v === null) && config.dataKey === "ppfd" && parsed?.lightLevel !== undefined) {
+        const rawLux = Number(parsed.lightLevel);
+        if (!isNaN(rawLux)) {
+          const calculated = rawLux / 60;
+          v = calculated >= 10 ? Math.round(calculated) : Number(calculated.toFixed(1));
+        }
+      }
       if (v === undefined || v === null || typeof v !== "number") return null;
       return { value: v };
     },
@@ -232,9 +248,9 @@ export default function SensorDetailScreen({
 
   const getTimeWindow = useCallback(() => {
     const days = RANGE_DAYS[timeRange] || 7;
-    // Add 1 hour buffer so device clock drift does not filter out latest records
-    const toMs = Date.now() + 60 * 60 * 1000;
-    const fromMs = Date.now() - days * 24 * 60 * 60 * 1000;
+    const deviceNow = Date.now() + 5.5 * 60 * 60 * 1000;
+    const toMs = deviceNow + 24 * 60 * 60 * 1000;
+    const fromMs = deviceNow - days * 24 * 60 * 60 * 1000;
     return { from: fromMs, to: toMs };
   }, [timeRange]);
 
@@ -394,6 +410,12 @@ export default function SensorDetailScreen({
           min: typeof crops?.luxLow === "number" ? crops.luxLow : 5000,
           max: typeof crops?.luxHigh === "number" ? crops.luxHigh : 25000,
           unit: "lux",
+        };
+      case "ppfd":
+        return {
+          min: typeof crops?.ppdmin === "number" ? crops.ppdmin : (typeof crops?.luxLow === "number" ? Math.round(crops.luxLow / 60) : 80),
+          max: typeof crops?.ppdmax === "number" ? crops.ppdmax : (typeof crops?.luxHigh === "number" ? Math.round(crops.luxHigh / 60) : 450),
+          unit: "µmol/m²/s",
         };
       default:
         return {

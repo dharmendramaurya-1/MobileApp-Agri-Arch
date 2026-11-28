@@ -29,6 +29,8 @@ const NUMERIC_FIELD_MAP = {
   lux: "lightLevel",
   LUX: "lightLevel",
   LightLevel: "lightLevel",
+  ppfd: "ppfd",
+  PPFD: "ppfd",
   CropId: "cropId",
   temp: "ambientTemperature",
   humidity: "ambientHumidity",
@@ -171,6 +173,7 @@ const extractPartialData = (str) => {
     phValue: [/["']ph["'][^}]*"v":\s*([\d.]+)/],
     waterLevel: [/["']level["'][^}]*"v":\s*([\d.]+)/],
     lightLevel: [/["']lux["'][^}]*"v":\s*([\d.]+)/],
+    ppfd: [/["']ppfd["'][^}]*"v":\s*([\d.]+)/, /["']PPFD["'][^}]*"v":\s*([\d.]+)/],
     cropId: [/["']CropId["'][^}]*"v":\s*(\d+)/],
   };
 

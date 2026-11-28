@@ -52,6 +52,17 @@ const SENSOR_DATA = [
     color: "#FFC107",
   },
   {
+    key: "ppfd",
+    dataKey: "ppfd",
+    _apiName: "ppfd",
+    name: "PPFD",
+    title: "PPFD",
+    location: "Greenhouse",
+    unit: "µmol/m²/s",
+    icon: "sunny",
+    color: "#FF9800",
+  },
+  {
     key: "ph-level",
     dataKey: "phValue",
     _apiName: "ph",

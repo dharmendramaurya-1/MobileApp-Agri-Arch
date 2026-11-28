@@ -500,7 +500,7 @@ function CustomDrawerContent({ navigation }) {
     {
       section: "HISTORY",
       items: [
-        { name: "Pump History", icon: "time-outline", route: "/(main)/pump-history" },
+        { name: "Equipment History", icon: "time-outline", route: "/(main)/pump-history" },
         // { name: "Sensor History", icon: "analytics-outline", route: "/(main)/sensor-history" },
       ],
     },
@@ -860,7 +860,7 @@ function MainDrawer({ theme }) {
           <Drawer.Screen name="settings" options={{ title: "Settings" }} />
           
           {/* ── HISTORY ── */}
-          <Drawer.Screen name="pump-history" options={{ title: "Pump History" }} />
+          <Drawer.Screen name="pump-history" options={{ title: "Equipment History" }} />
           <Drawer.Screen name="sensor-history" options={{ title: "Sensor History" }} />
           
           {/* ── SENSOR TABS (all sensors overview) ── */}

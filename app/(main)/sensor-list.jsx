@@ -40,6 +40,12 @@ const SENSOR_ALERT_MAP = {
     min: 0,
     max: 200000,
   },
+  ppfd: {
+    highFlag: "luxHigh",
+    lowFlag: "luxLow",
+    min: 0,
+    max: 3000,
+  },
   "ph-level": {
     highFlag: "phHigh",
     lowFlag: "phLow",
@@ -230,7 +236,14 @@ export default function SensorList() {
   const sensors = SENSORS.filter((sensor) => sensor.key !== "device-status" && sensor.key !== "soil-moisture");
 
   const sensorStates = useMemo(() => sensors.map((sensor) => {
-    const value = sensorData?.[sensor.dataKey];
+    let value = sensorData?.[sensor.dataKey];
+    if ((value === null || value === undefined) && sensor.dataKey === "ppfd" && sensorData?.lightLevel != null) {
+      const rawLux = Number(sensorData.lightLevel);
+      if (!isNaN(rawLux)) {
+        const calculated = rawLux / 60;
+        value = calculated >= 10 ? Math.round(calculated) : Number(calculated.toFixed(1));
+      }
+    }
     const health = getSensorHealth(sensor.key, value, flags, isDeviceOnline, isDataAvailable, faultBitmask);
     return {
       ...sensor,

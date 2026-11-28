@@ -119,8 +119,8 @@ function DeviceCard({
             borderLeftColor: isSelected
               ? theme.colors.primary
               : isOnline === true
-              ? "#4CAF50"
-              : "#F44336",
+                ? "#4CAF50"
+                : "#F44336",
             opacity: cardOpacity,
           },
         ]}
@@ -326,7 +326,7 @@ export default function Devices() {
   const { onScroll, headerHeight } = useScroll();
   const scrollRef = useRef(null);
   useScrollReset(scrollRef);
-  
+
   const {
     // ✅ Direct context access - SAME AS LAYOUT
     deviceOnlineStatus,
@@ -360,7 +360,7 @@ export default function Devices() {
         map[device.id] = { isOnline: false };
         return;
       }
-      
+
       const isOnline = deviceOnlineStatus[key] === true;
       map[device.id] = { isOnline };
     });
@@ -734,7 +734,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginTop: 8,
+    marginTop: 12,
     marginBottom: 12,
   },
   sectionHeaderLeft: {

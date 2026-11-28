@@ -42,6 +42,7 @@ const DEFAULT_SENSOR_DATA = {
   phValue: null,
   waterLevel: null,
   lightLevel: null,
+  ppfd: null,
   deviceStatus: null,
   water_pump: null,
   water_ILvalve: null,
@@ -109,6 +110,8 @@ export const DEFAULT_TIMINGS = {
   NP_OT: 10,
   pHPU_ONT: 5,
   pHPD_ONT: 5,
+  pHPU_DI: 3600,
+  pHPD_DI: 3600,
   LPP_OT: 43200,
   LLP_DI: 43200,
 };
@@ -174,14 +177,13 @@ const STORAGE_KEYS = {
 // Timer 1: GET_STATUS response watchdog (1 minute)
 const GET_STATUS_RESPONSE_TIMEOUT = 60 * 1000;
 
-// Timer 2: DATA / GET_STAT topic watchdog (2 minutes)
-// User requirement: When data or get_stat response arrives, device is ONLINE and 2-min timer starts.
-// If no data arrives within 2 minutes, mark device OFFLINE.
-const DATA_TOPIC_TIMEOUT = 2 * 60 * 1000; // 2 minutes (120 seconds)
-const OFFLINE_GRACE_PERIOD = 30 * 1000;
+// Timer 2: DATA / GET_STAT topic watchdog
+// Device defaults to 180s report interval. Watchdog must allow at least 2 full intervals + buffer (5 mins safe base).
+const DATA_TOPIC_TIMEOUT = 5 * 60 * 1000; // 5 minutes (300 seconds)
+const OFFLINE_GRACE_PERIOD = 60 * 1000; // 60 seconds grace period
 
 const STATUS_UPDATE_DELAY = 0;
-const APP_RESUME_DELAY = 800;
+const APP_RESUME_DELAY = 300;
 const MAX_RESUME_WAIT_ATTEMPTS = 30;
 
 // ── Helper Functions ──
@@ -413,6 +415,7 @@ export const MqttProvider = ({ children }) => {
   const [timeoutDuration, setTimeoutDuration] = useState(3600);
 
   const [isNetworkAvailable, setIsNetworkAvailable] = useState(true);
+  const isNetworkAvailableRef = useRef(true);
 
   const [appState, setAppState] = useState(AppState.currentState);
   const [isAppInBackground, setIsAppInBackground] = useState(false);
@@ -486,6 +489,7 @@ export const MqttProvider = ({ children }) => {
   useEffect(() => { deviceCheckingStatusRef.current = deviceCheckingStatus; }, [deviceCheckingStatus]);
   useEffect(() => { deviceInitialLoadStatusRef.current = deviceInitialLoadStatus; }, [deviceInitialLoadStatus]);
   useEffect(() => { deviceInitialLoadCompleteRef.current = deviceInitialLoadComplete; }, [deviceInitialLoadComplete]);
+  useEffect(() => { isNetworkAvailableRef.current = isNetworkAvailable; }, [isNetworkAvailable]);
 
   // ── Auto-select: when a device comes ONLINE, switch to it if the currently
   //    selected device is offline AND the user did not explicitly pick an offline one.
@@ -526,7 +530,8 @@ export const MqttProvider = ({ children }) => {
   // ── Helper: Get timeout for a device ──
   const getDeviceTimeout = useCallback((deviceKey) => {
     const interval = deviceTimeoutMs.current[deviceKey] || (reportInterval || 180) * 1000;
-    return interval + OFFLINE_GRACE_PERIOD;
+    // Dynamic timeout: Allow at least 2 full report cycles + grace buffer (minimum 5 minutes)
+    return Math.max(interval * 2 + OFFLINE_GRACE_PERIOD, DATA_TOPIC_TIMEOUT);
   }, [reportInterval]);
 
   // ── Helper: Set timeout for a device ──
@@ -588,45 +593,6 @@ export const MqttProvider = ({ children }) => {
     delete statusCheckLockRef.current[deviceKey];
   }, []);
 
-  // ── Network Listener ──
-  useEffect(() => {
-    const checkNetwork = async () => {
-      try {
-        const state = await NetInfo.fetch();
-        const connected = state.isConnected && state.isInternetReachable !== false;
-        setIsNetworkAvailable(connected);
-        console.log(`📶 Initial network state: ${connected ? 'ONLINE' : 'OFFLINE'}`);
-      } catch (error) {
-        console.error('❌ Network check error:', error);
-        setIsNetworkAvailable(false);
-      }
-    };
-
-    checkNetwork();
-
-    const unsubscribe = NetInfo.addEventListener(state => {
-      const connected = state.isConnected && state.isInternetReachable !== false;
-      if (connected !== isNetworkAvailable) {
-        console.log(`📶 Network state changed: ${isNetworkAvailable} → ${connected}`);
-        setIsNetworkAvailable(connected);
-
-        if (connected) {
-          console.log('✅ Internet restored');
-        } else {
-          console.log('⚠️ Internet lost - waiting for restore');
-        }
-      }
-    });
-
-    networkUnsubscribeRef.current = unsubscribe;
-
-    return () => {
-      if (networkUnsubscribeRef.current) {
-        networkUnsubscribeRef.current();
-        networkUnsubscribeRef.current = null;
-      }
-    };
-  }, [isNetworkAvailable]);
 
   // ── clearStatusResponseTimer ──
   const clearStatusResponseTimer = useCallback((deviceKey) => {
@@ -715,7 +681,7 @@ export const MqttProvider = ({ children }) => {
     console.log(`🔴 Device ${deviceKey} is OFFLINE`);
   }, [clearAllTimersForDevice]);
 
-  // ── Helper: Schedule/Reset Timer 2 (Data Topic Watchdog: 3 min interval + 2 min buffer) ──
+  // ── Helper: Schedule/Reset Timer 2 (Data Topic Watchdog: Dynamic 2x report interval + grace buffer) ──
   const scheduleDataTopicTimeout = useCallback((deviceKey) => {
     if (!deviceKey) return;
 
@@ -724,7 +690,8 @@ export const MqttProvider = ({ children }) => {
       delete dataTimeoutTimersRef.current[deviceKey];
     }
 
-    console.log(`⏱️ [${deviceKey}] Started Timer 2 (Data Watchdog): ${DATA_TOPIC_TIMEOUT / 1000}s (3 min + 2 min buffer)`);
+    const effectiveTimeoutMs = getDeviceTimeout(deviceKey);
+    console.log(`⏱️ [${deviceKey}] Started Timer 2 (Data Watchdog): ${effectiveTimeoutMs / 1000}s`);
 
     const timer = setTimeout(() => {
       if (dataTimeoutTimersRef.current[deviceKey] !== timer) {
@@ -735,20 +702,20 @@ export const MqttProvider = ({ children }) => {
       const lastDataTime = lastDataReceivedTimePerDevice.current[deviceKey] || lastOnlineTimePerDevice.current[deviceKey] || 0;
       const elapsed = Date.now() - lastDataTime;
 
-      // ── Fix 2: Re-check elapsed against the actual timeout before declaring offline.
+      // ── Re-check elapsed against the actual timeout before declaring offline.
       // If new data arrived while this timer was pending (e.g. a late React batch), do NOT mark offline.
-      if (elapsed < DATA_TOPIC_TIMEOUT) {
+      if (elapsed < effectiveTimeoutMs) {
         console.log(`⏳ [${deviceKey}] Timer fired but data arrived ${Math.round(elapsed / 1000)}s ago — rescheduling watchdog.`);
         scheduleDataTopicTimeout(deviceKey);
         return;
       }
 
-      console.warn(`⏰ [${deviceKey}] No /data received for ${Math.round(elapsed / 1000)}s (exceeded ${DATA_TOPIC_TIMEOUT / 1000}s). Marking OFFLINE.`);
+      console.warn(`⏰ [${deviceKey}] No /data received for ${Math.round(elapsed / 1000)}s (exceeded ${effectiveTimeoutMs / 1000}s). Marking OFFLINE.`);
       markDeviceOffline(deviceKey);
-    }, DATA_TOPIC_TIMEOUT);
+    }, effectiveTimeoutMs);
 
     dataTimeoutTimersRef.current[deviceKey] = timer;
-  }, [markDeviceOffline]);
+  }, [getDeviceTimeout, markDeviceOffline]);
 
   // ── updateDeviceData (only for sensor data, NOT for status) ──
   const updateDeviceData = useCallback((deviceKey, parsed) => {
@@ -787,7 +754,7 @@ export const MqttProvider = ({ children }) => {
         if (key.startsWith('_')) continue;
 
         if (['ambientTemperature', 'ambientHumidity', 'waterTemperature',
-          'co2Level', 'ecValue', 'phValue', 'waterLevel', 'lightLevel',
+          'co2Level', 'ecValue', 'phValue', 'waterLevel', 'lightLevel', 'ppfd', 'ppfdValue',
           'soilMoisture', 'cropId', 'sensorFaultStatus', 'SensFlt', 'sensFlt'].includes(key)) {
           updatedSensorData[key] = value;
         }
@@ -919,6 +886,16 @@ export const MqttProvider = ({ children }) => {
         }
       }
 
+      if (updatedSensorData.lightLevel !== undefined && updatedSensorData.lightLevel !== null) {
+        if (updatedSensorData.ppfd === undefined || updatedSensorData.ppfd === null) {
+          const rawLux = Number(updatedSensorData.lightLevel);
+          if (!isNaN(rawLux)) {
+            const calculated = rawLux / 60;
+            updatedSensorData.ppfd = calculated >= 10 ? Math.round(calculated) : Number(calculated.toFixed(1));
+          }
+        }
+      }
+
       const now = new Date();
       updatedSensorData.lastUpdated = now;
       updatedActuatorStatus.lastUpdated = now;
@@ -973,7 +950,7 @@ export const MqttProvider = ({ children }) => {
         if (key.startsWith('_')) continue;
 
         if (['ambientTemperature', 'ambientHumidity', 'waterTemperature',
-          'co2Level', 'ecValue', 'phValue', 'waterLevel', 'lightLevel',
+          'co2Level', 'ecValue', 'phValue', 'waterLevel', 'lightLevel', 'ppfd', 'ppfdValue',
           'soilMoisture', 'cropId', 'sensorFaultStatus', 'SensFlt', 'sensFlt'].includes(key)) {
           updatedSensorData[key] = value;
           hasSensorUpdate = true;
@@ -1059,6 +1036,17 @@ export const MqttProvider = ({ children }) => {
         }
       }
 
+      if (updatedSensorData.lightLevel !== undefined && updatedSensorData.lightLevel !== null) {
+        if (updatedSensorData.ppfd === undefined || updatedSensorData.ppfd === null) {
+          const rawLux = Number(updatedSensorData.lightLevel);
+          if (!isNaN(rawLux)) {
+            const calculated = rawLux / 60;
+            updatedSensorData.ppfd = calculated >= 10 ? Math.round(calculated) : Number(calculated.toFixed(1));
+            hasSensorUpdate = true;
+          }
+        }
+      }
+
       if (hasSensorUpdate) {
         updatedSensorData.lastUpdated = new Date();
       }
@@ -1113,7 +1101,7 @@ export const MqttProvider = ({ children }) => {
       return false;
     }
 
-    if (!isNetworkAvailable) {
+    if (!isNetworkAvailable && !isNetworkAvailableRef.current) {
       console.log(`⏸️ No network - skipping status request for ${deviceKey}`);
       return false;
     }
@@ -1158,11 +1146,20 @@ export const MqttProvider = ({ children }) => {
           return;
         }
 
-        console.log(`❌ [${deviceKey}] No response to GET_STATUS within ${GET_STATUS_RESPONSE_TIMEOUT / 1000}s. Marking OFFLINE.`);
         delete statusResponseTimersRef.current[deviceKey];
         delete pendingRequestIds.current[deviceKey];
         delete statusCheckLockRef.current[deviceKey];
 
+        // Safety check: If device recently published live data, do NOT mark offline
+        const lastDataTime = lastDataReceivedTimePerDevice.current[deviceKey] || lastOnlineTimePerDevice.current[deviceKey] || 0;
+        const elapsedSinceData = Date.now() - lastDataTime;
+        const effectiveTimeout = getDeviceTimeout(deviceKey);
+        if (lastDataTime > 0 && elapsedSinceData < effectiveTimeout) {
+          console.log(`⏳ [${deviceKey}] GET_STATUS had no response, but live /data was received ${Math.round(elapsedSinceData / 1000)}s ago. Keeping ONLINE.`);
+          return;
+        }
+
+        console.log(`❌ [${deviceKey}] No response to GET_STATUS within ${GET_STATUS_RESPONSE_TIMEOUT / 1000}s and no recent /data. Marking OFFLINE.`);
         // Mark offline on timeout
         markDeviceOffline(deviceKey);
       }, GET_STATUS_RESPONSE_TIMEOUT);
@@ -1918,7 +1915,7 @@ export const MqttProvider = ({ children }) => {
   const quickStatusCheck = useCallback(async () => {
     console.log("📡 Quick status check for all available devices");
 
-    if (!isNetworkAvailable) {
+    if (!isNetworkAvailable && !isNetworkAvailableRef.current) {
       console.log("⏸️ No network - skipping quick status check");
       return { success: false, reason: 'No network' };
     }
@@ -1941,7 +1938,8 @@ export const MqttProvider = ({ children }) => {
       setMqttClient(client);
       setIsConnected(true);
 
-      client.removeAllListeners();
+      // Only remove message listener, DO NOT remove all listeners (preserves connect/reconnect/close)
+      client.removeAllListeners("message");
 
       client.on("message", handleIncomingMessage);
 
@@ -2013,28 +2011,38 @@ export const MqttProvider = ({ children }) => {
 
         // ── APP GOES TO BACKGROUND ──
         if (nextAppState === "background" || nextAppState === "inactive") {
-          console.log("⏸️ App entered background");
+          console.log("⏸️ App entered background - starting 60s grace period");
           setIsAppInBackground(true);
+          backgroundGraceActiveRef.current = true;
 
           if (appResumeTimeoutRef.current) {
             clearTimeout(appResumeTimeoutRef.current);
             appResumeTimeoutRef.current = null;
           }
 
+          if (backgroundGraceTimerRef.current) {
+            clearTimeout(backgroundGraceTimerRef.current);
+          }
+
           appResumeProcessingRef.current = false;
           isResumingRef.current = false;
 
-          // Don't reset states, keep showing data
-          setConnectionState('idle');
+          // Start a 60-second grace timer before closing MQTT socket (prevents disconnect on quick app switch)
+          backgroundGraceTimerRef.current = setTimeout(async () => {
+            if (appStateRef.current === "background" || appStateRef.current === "inactive") {
+              console.log("🧹 Background grace period expired (60s) - disconnecting MQTT to preserve resources");
+              try {
+                await disconnectMqtt(true);
+              } catch (e) {
+                console.log("⚠️ Error disconnecting MQTT on background grace:", e);
+              }
+              setIsConnected(false);
+              setConnectionState('idle');
+            }
+            backgroundGraceActiveRef.current = false;
+            backgroundGraceTimerRef.current = null;
+          }, 60 * 1000);
 
-          try {
-            await disconnectMqtt(true);
-          } catch (e) {
-            console.log("⚠️ Error disconnecting MQTT on background:", e);
-          }
-
-          setIsConnected(false);
-          console.log("🧹 App backgrounded - MQTT disconnected");
           return;
         }
 
@@ -2042,6 +2050,28 @@ export const MqttProvider = ({ children }) => {
         if (nextAppState === "active" && previousAppState !== "active") {
           console.log("▶️ App came to FOREGROUND");
           setIsAppInBackground(false);
+
+          // Clear background grace disconnect timer
+          if (backgroundGraceTimerRef.current) {
+            clearTimeout(backgroundGraceTimerRef.current);
+            backgroundGraceTimerRef.current = null;
+          }
+          backgroundGraceActiveRef.current = false;
+
+          // Case A: MQTT is still connected (app returned within grace period)
+          if (isMqttConnected()) {
+            console.log("⚡ App resumed within grace period - MQTT connection is STILL ACTIVE!");
+            setIsConnected(true);
+            const deviceKey = selectedExternalKeyRef.current;
+            if (deviceKey && deviceOnlineStatusRef.current[deviceKey] === true) {
+              setConnectionState('online');
+            }
+            // Trigger a quiet, non-blocking background refresh without wiping UI
+            getAllDevicesStatusOnce(false, false).catch(() => {});
+            return;
+          }
+
+          // Case B: MQTT disconnected - reconnect
           isResumingRef.current = true;
 
           const now = Date.now();
@@ -2083,16 +2113,8 @@ export const MqttProvider = ({ children }) => {
                 return;
               }
 
-              // Set connecting state
+              // Keep deviceInitialLoadComplete true so UI preserves current cards without flashing empty
               setConnectionState('connecting');
-              setDeviceInitialLoadStatus(prev => ({
-                ...prev,
-                [deviceKey]: true
-              }));
-              setDeviceInitialLoadComplete(prev => ({
-                ...prev,
-                [deviceKey]: false
-              }));
 
               // Ensure MQTT is connected
               let mqttConnected = isMqttConnected();
@@ -2125,10 +2147,10 @@ export const MqttProvider = ({ children }) => {
               const devices = availableDevicesRef.current || [];
               if (devices.length > 0) {
                 console.log(`📤 App resume: checking status for ${devices.length} devices via GET_STATUS`);
-                await getAllDevicesStatusOnce(true, true);
+                await getAllDevicesStatusOnce(true, false);
               } else if (deviceKey) {
                 console.log(`📤 ${deviceKey}: GET_STATUS on app resume`);
-                await getDeviceStatusOnce(deviceKey, true, true);
+                await getDeviceStatusOnce(deviceKey, true, false);
               }
 
             } catch (error) {
@@ -2150,6 +2172,10 @@ export const MqttProvider = ({ children }) => {
       if (appResumeTimeoutRef.current) {
         clearTimeout(appResumeTimeoutRef.current);
         appResumeTimeoutRef.current = null;
+      }
+      if (backgroundGraceTimerRef.current) {
+        clearTimeout(backgroundGraceTimerRef.current);
+        backgroundGraceTimerRef.current = null;
       }
     };
   }, []);
@@ -2484,7 +2510,7 @@ export const MqttProvider = ({ children }) => {
 
     console.log(`🔍 Checking status for ${externalKey}`);
 
-    if (!isNetworkAvailable) {
+    if (!isNetworkAvailable && !isNetworkAvailableRef.current) {
       console.log("⏸️ No network - skipping single device check");
       return { success: false, reason: 'No network' };
     }
@@ -2553,6 +2579,177 @@ export const MqttProvider = ({ children }) => {
       });
     });
   };
+
+  // ── Network Listener: handles Internet ON / OFF transitions ──
+  const prevNetworkStateRef = useRef(null);
+  const isNetworkRestoringRef = useRef(false);
+
+  // ── Internet Lost Handler ──
+  const handleInternetLost = useCallback(() => {
+    console.log('⚠️ [Network] Internet disconnected (OFF) - setting app and devices OFFLINE');
+    setIsNetworkAvailable(false);
+    isNetworkAvailableRef.current = false;
+    setConnectionState('offline');
+    setIsConnected(false);
+
+    const devices = availableDevicesRef.current || [];
+    const selectedKey = selectedExternalKeyRef.current;
+
+    // Immediately mark all devices OFFLINE in state and ref
+    setDeviceOnlineStatus(prev => {
+      const updated = { ...prev };
+      devices.forEach(d => {
+        if (d.external_key) {
+          updated[d.external_key] = false;
+          deviceOnlineStatusRef.current[d.external_key] = false;
+        }
+      });
+      if (selectedKey) {
+        updated[selectedKey] = false;
+        deviceOnlineStatusRef.current[selectedKey] = false;
+      }
+      return updated;
+    });
+
+    setDeviceConnectionStatus(prev => {
+      const updated = { ...prev };
+      devices.forEach(d => {
+        if (d.external_key) updated[d.external_key] = 'offline';
+      });
+      if (selectedKey) updated[selectedKey] = 'offline';
+      return updated;
+    });
+
+    // Clear all watchdog / status response timers for all devices
+    devices.forEach(d => {
+      if (d.external_key) clearAllTimersForDevice(d.external_key);
+    });
+    if (selectedKey) {
+      clearAllTimersForDevice(selectedKey);
+    }
+
+    // Disconnect MQTT client cleanly since internet is gone
+    disconnectMqtt(true).catch(e => console.log('⚠️ Error disconnecting MQTT on network loss:', e));
+  }, [clearAllTimersForDevice]);
+
+  // ── Internet Restored Handler ──
+  // User Requirement: When internet is restored (OFF -> ON), do NOT mark online immediately!
+  // Reconnect MQTT -> Publish GET_STATUS to /messages/{deviceKey}/get_stat.
+  // Device is marked ONLINE ONLY when hardware sends response or telemetry /data!
+  const handleInternetRestored = useCallback(async () => {
+    if (isNetworkRestoringRef.current) {
+      console.log('⏳ [Network] Internet restore already in progress, skipping duplicate');
+      return;
+    }
+    isNetworkRestoringRef.current = true;
+
+    console.log('📶 [Network] Internet restored (ON) - reconnecting MQTT and querying status via GET_STATUS...');
+    setIsNetworkAvailable(true);
+    isNetworkAvailableRef.current = true;
+
+    // Transition connection state to 'connecting' (do NOT mark online yet!)
+    setConnectionState('connecting');
+
+    const devices = availableDevicesRef.current || [];
+    const selectedKey = selectedExternalKeyRef.current;
+
+    // Devices stay OFFLINE in deviceOnlineStatus until GET_STATUS response or live /data arrives!
+    setDeviceConnectionStatus(prev => {
+      const updated = { ...prev };
+      devices.forEach(d => {
+        if (d.external_key) updated[d.external_key] = 'connecting';
+      });
+      if (selectedKey) updated[selectedKey] = 'connecting';
+      return updated;
+    });
+
+    try {
+      // Connect / Reconnect MQTT
+      let client = await getMqttClient();
+      let attempts = 0;
+      while (attempts < 15 && !isMqttConnected()) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        attempts++;
+      }
+
+      if (isMqttConnected() && client) {
+        setIsConnected(true);
+        console.log('✅ [Network] MQTT connected after internet restored - subscribing to topics...');
+        await subscribeToAllDevices(client);
+
+        // Publish GET_STATUS to all devices with forceRefresh = true
+        // Note: markDeviceOnline will only be called when hardware replies to GET_STATUS or publishes /data
+        console.log('📤 [Network] Publishing GET_STATUS to all devices after internet restore...');
+        if (devices.length > 0) {
+          await getAllDevicesStatusOnce(true, false);
+        } else if (selectedKey) {
+          await getDeviceStatusOnce(selectedKey, true, false);
+        }
+      } else {
+        console.warn('⚠️ [Network] Could not connect MQTT immediately after internet restored, attempting reconnect...');
+        await reconnectMqttClient();
+      }
+    } catch (err) {
+      console.error('❌ [Network] Error restoring connection after internet returned:', err);
+    } finally {
+      isNetworkRestoringRef.current = false;
+    }
+  }, [clearAllTimersForDevice, getAllDevicesStatusOnce, getDeviceStatusOnce]);
+
+  // ── Network State Listener Effect ──
+  useEffect(() => {
+    const checkInitialNetwork = async () => {
+      try {
+        const state = await NetInfo.fetch();
+        const connected = Boolean(state.isConnected && state.isInternetReachable !== false);
+        setIsNetworkAvailable(connected);
+        isNetworkAvailableRef.current = connected;
+        prevNetworkStateRef.current = connected;
+        console.log(`📶 Initial network state: ${connected ? 'ONLINE' : 'OFFLINE'}`);
+
+        if (!connected) {
+          handleInternetLost();
+        }
+      } catch (error) {
+        console.error('❌ Network check error:', error);
+        setIsNetworkAvailable(false);
+        isNetworkAvailableRef.current = false;
+        prevNetworkStateRef.current = false;
+        handleInternetLost();
+      }
+    };
+
+    checkInitialNetwork();
+
+    const unsubscribe = NetInfo.addEventListener(state => {
+      const connected = Boolean(state.isConnected && state.isInternetReachable !== false);
+      const prevConnected = prevNetworkStateRef.current;
+
+      if (prevConnected !== null && prevConnected === connected) {
+        return; // No change in network reachability
+      }
+
+      console.log(`📶 Network state changed: ${prevConnected} → ${connected}`);
+      prevNetworkStateRef.current = connected;
+      setIsNetworkAvailable(connected);
+      isNetworkAvailableRef.current = connected;
+
+      if (!connected) {
+        handleInternetLost();
+      } else {
+        handleInternetRestored();
+      }
+    });
+
+    networkUnsubscribeRef.current = unsubscribe;
+
+    return () => {
+      if (networkUnsubscribeRef.current) {
+        networkUnsubscribeRef.current();
+        networkUnsubscribeRef.current = null;
+      }
+    };
+  }, [handleInternetLost, handleInternetRestored]);
 
   // ── publish ──
   const publish = (topic, message) => {
@@ -2834,6 +3031,10 @@ export const MqttProvider = ({ children }) => {
 
   // ── cleanupMqtt ──
   const cleanupMqtt = async () => {
+    if (backgroundGraceTimerRef.current) {
+      clearTimeout(backgroundGraceTimerRef.current);
+      backgroundGraceTimerRef.current = null;
+    }
     if (timeoutCheckInterval.current) {
       clearInterval(timeoutCheckInterval.current);
       timeoutCheckInterval.current = null;
@@ -2960,7 +3161,7 @@ export const MqttProvider = ({ children }) => {
   const forceRefreshData = async () => {
     console.log('🔄 Force refreshing all device data...');
 
-    if (!isNetworkAvailable) {
+    if (!isNetworkAvailable && !isNetworkAvailableRef.current) {
       console.log('⏸️ No network - cannot refresh');
       return false;
     }
@@ -3504,7 +3705,7 @@ export const MqttProvider = ({ children }) => {
     deviceStatus,
     deviceStatusFlags,
 
-    isConnected,
+    isConnected: Boolean(isConnected || isMqttConnected()),
     isReady,
     externalKey,
     hasReceivedData,
